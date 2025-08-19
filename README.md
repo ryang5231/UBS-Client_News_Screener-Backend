@@ -8,47 +8,48 @@ This repo contains the API, background workers, pipelines, agents, and configura
 ## Getting Started
 
 ### 1. Clone the repo
+```bash
 git clone https://fyp-ubs-admin@bitbucket.org/fyp-ubs/fyp-ubs-backend.git
 cd fyp-ubs-backend
-
+```
 ------------------------------------------------------------
 ### 2. Create a Conda environment (recommended)
 
 If you have environment.yml:
-
-    conda env create -f environment.yml
-    conda activate ubs
-
+```bash
+conda env create -f environment.yml
+conda activate ubs
+```
 This will create an environment named "ubs" with all runtime + dev dependencies installed.
 
 ------------------------------------------------------------
 ### 3. Set up environment variables
 Copy the example file:
-
-    cp .env.example .env
-    # (On Windows PowerShell: copy .env.example .env)
-
+```bash
+cp .env.example .env
+# (On Windows PowerShell: copy .env.example .env)
+```
 Then fill in your API keys, DB URL, Azure Key Vault URI, etc.
 
 ------------------------------------------------------------
 ### 4. Install Git hooks (one-time)
 We use pre-commit to enforce formatting, linting, and type checks before commits.
-
-    pre-commit install
-
+```bash
+pre-commit install
+```
 ------------------------------------------------------------
 ### 5. Run the app
 
 Run the API server:
-
-    make run
-
+```bash
+make run
+```
 Visit: http://localhost:8000/docs
 
 Run the background worker:
-
-    make worker
-
+```bash
+make worker
+```
 This starts background jobs (ingestion, summarization, advisory, alerts).
 
 ------------------------------------------------------------
