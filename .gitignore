@@ -18,6 +18,8 @@ dist/
 
 # Package files
 *.jar
+*.mypy_cache/
+*.ruff_cache/
 
 # Maven
 target/
