@@ -1,0 +1,20 @@
+# --- Web/API ---
+fastapi==0.116.1
+uvicorn[standard]==0.35.0
+
+# --- Config & settings ---
+pydantic==2.11.7
+pydantic-settings==2.10.1
+omegaconf==2.3.0
+python-dotenv==1.1.1
+
+# --- HTTP / parsing / feeds ---
+feedparser==6.0.11
+beautifulsoup4==4.13.4
+pre-commit==4.3.0
+
+# --- Scheduling / background jobs ---
+APScheduler==3.11.0
+
+# --- Logging / telemetry ---
+structlog==25.4.0
