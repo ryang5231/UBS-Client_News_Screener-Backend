@@ -1,29 +1,84 @@
-# README #
+# UBS News Screener – Backend
 
-This README would normally document whatever steps are necessary to get your application up and running.
+This is the backend service for the UBS News Screener FYP project.
+It’s built with Python (FastAPI, LangChain) and deployed to Azure.
+This repo contains the API, background workers, pipelines, agents, and configuration.
 
-### What is this repository for? ###
+------------------------------------------------------------
+## Getting Started
 
-* Quick summary
-* Version
-* [Learn Markdown](https://bitbucket.org/tutorials/markdowndemo)
+### 1. Clone the repo
+git clone https://fyp-ubs-admin@bitbucket.org/fyp-ubs/fyp-ubs-backend.git
+cd fyp-ubs-backend
 
-### How do I get set up? ###
+------------------------------------------------------------
+### 2. Create a Conda environment (recommended)
 
-* Summary of set up
-* Configuration
-* Dependencies
-* Database configuration
-* How to run tests
-* Deployment instructions
+If you have environment.yml:
 
-### Contribution guidelines ###
+    conda env create -f environment.yml
+    conda activate ubs
 
-* Writing tests
-* Code review
-* Other guidelines
+This will create an environment named "ubs" with all runtime + dev dependencies installed.
 
-### Who do I talk to? ###
+------------------------------------------------------------
+### 3. Set up environment variables
+Copy the example file:
 
-* Repo owner or admin
-* Other community or team contact
+    cp .env.example .env
+    # (On Windows PowerShell: copy .env.example .env)
+
+Then fill in your API keys, DB URL, Azure Key Vault URI, etc.
+
+------------------------------------------------------------
+### 4. Install Git hooks (one-time)
+We use pre-commit to enforce formatting, linting, and type checks before commits.
+
+    pre-commit install
+
+------------------------------------------------------------
+### 5. Run the app
+
+Run the API server:
+
+    make run
+
+Visit: http://localhost:8000/docs
+
+Run the background worker:
+
+    make worker
+
+This starts background jobs (ingestion, summarization, advisory, alerts).
+
+------------------------------------------------------------
+### 6. Developer commands
+
+make install        -> install runtime deps
+make install-dev    -> install dev deps + pre-commit
+make fmt            -> auto-format code (ruff/black/isort)
+make lint           -> run linter (ruff)
+make typecheck      -> run mypy
+make test           -> run pytest
+make check          -> run all of the above
+make docker-build   -> build local Docker images
+make docker-up      -> start local stack with docker-compose
+make docker-down    -> stop local stack
+
+Tip: Run "make help" to see all available commands.
+
+------------------------------------------------------------
+## Tools & Stack
+
+- FastAPI (API)
+- LangChain + OpenAI (agents)
+- APScheduler (background jobs)
+- Azure Key Vault, Cosmos DB, Storage Queue (cloud services)
+- SendGrid (alerts)
+- pre-commit (Ruff, Black, isort, mypy) for code quality
+
+------------------------------------------------------------
+## Notes
+
+- .env is for local dev only. Never commit secrets.
+- In staging/prod, secrets are loaded from Azure Key Vault and environment variables.
