@@ -40,9 +40,13 @@ pre-commit install
 ------------------------------------------------------------
 ### 5. Run the app
 
-Run the API server:
+Windows:
 ```bash
 make run
+```
+MacOS:
+```bash
+make -f Makefile run
 ```
 Visit: http://localhost:8000/docs
 
