@@ -18,6 +18,8 @@ dist/
 
 # Package files
 *.jar
+*.mypy_cache/
+*.ruff_cache/
 
 # Maven
 target/
@@ -48,3 +50,5 @@ Thumbs.db
 *.mov
 *.wmv
 
+# Secrets
+*.env
