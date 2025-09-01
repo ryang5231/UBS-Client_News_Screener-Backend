@@ -55,3 +55,7 @@ Thumbs.db
 
 # Venv
 .venv/
+data/*.csv
+data/*.json
+data/*.jsonl
+data/*.xlsx
