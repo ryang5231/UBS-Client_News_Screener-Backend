@@ -52,3 +52,6 @@ Thumbs.db
 
 # Secrets
 *.env
+
+# Venv
+.venv/
