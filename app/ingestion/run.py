@@ -8,9 +8,9 @@ from typing import Dict, List, Optional
 from dateutil import parser as dtp
 
 from app.ingestion import config as ingest_config
-from app.ingestion.backends.google_news import query_person_feed
 from app.ingestion.fetch.fetch_article import fetch_and_parse
 from app.ingestion.nlp.person_filter import is_relevant_person_mention
+from app.ingestion.sources.google_news import query_person_feed
 from app.ingestion.store.csv_sink import write_csv
 from app.ingestion.store.excel_sink import write_excel_by_person
 from app.ingestion.store.json_sink import write_json, write_jsonl
