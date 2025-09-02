@@ -55,7 +55,6 @@ Thumbs.db
 
 # Venv
 .venv/
-data/*.csv
-data/*.json
-data/*.jsonl
-data/*.xlsx
+
+# Ignore data folder
+data/
