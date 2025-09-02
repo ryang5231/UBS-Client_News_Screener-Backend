@@ -59,18 +59,19 @@ class OpenRouterSummarizationModel:
             "Content-Type": "application/json",
         }
 
-    async def summarize(self, text: str, max_words: int = 150) -> Dict:
+    async def summarize(self, text: str, author: str, max_words: int = 150) -> Dict:
         prompt = f"""
-        You are an expert summarizer. Create a concise, accurate summary that captures the main points.
-        Instructions:
-        - Summarize in about {max_words} words.
-        - Focus on the most important information and key takeaways.
-        - Maintain accuracy and clarity.
+        You are an expert summarizer and fact-checker. Given the following article, do two things:
 
-        Text:
+        1. Determine if the article is relevant to {author} (Answer "Yes" or "No").
+        2. If relevant, provide a concise summary of about {max_words} words.
+
+        Article:
         {text}
 
-        Summary:
+        Response format:
+        Relevance: <Yes/No>
+        Summary: <Summary text here>
         """
 
         payload = {
@@ -92,23 +93,33 @@ class OpenRouterSummarizationModel:
                 ) as response:
                     if response.status == 200:
                         data = await response.json()
-                        summary_text = data["choices"][0]["message"]["content"].strip()
+                        content = data["choices"][0]["message"]["content"].strip()
+
+                        relevance = "No"
+                        summary_text = None
+                        for line in content.splitlines():
+                            if line.lower().startswith("relevance:"):
+                                relevance = line.split(":", 1)[1].strip()
+                            elif line.lower().startswith("summary:"):
+                                summary_text = line.split(":", 1)[1].strip()
+
                         return {
-                            "summary_text": summary_text,
+                            "summary_text": summary_text
+                            if relevance.lower() == "yes"
+                            else None,
+                            "is_relevant": relevance.lower() == "yes",
                             "model_type": self.model,
                             "success": True,
                         }
-                    else:
-                        error_text = await response.text()
-                        logger.error(
-                            f"OpenRouter API error {response.status}: {error_text}"
-                        )
-                        return {
-                            "summary_text": None,
-                            "model_type": self.model,
-                            "success": False,
-                            "error": error_text,
-                        }
+
+                    # Non-200 response
+                    error_text = await response.text()
+                    return {
+                        "summary_text": None,
+                        "model_type": self.model,
+                        "success": False,
+                        "error": f"HTTP {response.status}: {error_text}",
+                    }
 
         except asyncio.TimeoutError:
             logger.error("OpenRouter API request timed out")
@@ -138,7 +149,7 @@ class SummarizationPipeline:
         database_name = os.getenv("COSMOSDB_NAME") or "default_db_here"
 
         self.articles_container = CosmosDBClient(
-            endpoint, key, database_name, "rawArticles"
+            endpoint, key, database_name, "articles"
         )
         self.summarizer = OpenRouterSummarizationModel(openrouter_api_key)
 
@@ -152,19 +163,28 @@ class SummarizationPipeline:
                 continue
 
             logger.info(f"Processing article: {article.get('title')}")
-            summary_result = await self.summarizer.summarize(content, max_words)
+            summary_result = await self.summarizer.summarize(
+                content, article.get("author", ""), max_words
+            )
 
             if summary_result["success"]:
-                # Update the same article document with summary object
+                # If irrelevant, give a default message
+                summary_text = (
+                    summary_result["summary_text"]
+                    if summary_result["is_relevant"]
+                    else "This article is not relevant to the author."
+                )
+
                 article["summary"] = {
-                    "summary_text": summary_result["summary_text"],
+                    "summary_text": summary_text,
                     "model_type": summary_result["model_type"],
+                    "is_relevant": summary_result["is_relevant"],
                 }
+
                 article["is_processed"] = True
                 article["updated_at"] = datetime.utcnow().isoformat() + "Z"
 
                 self.articles_container.upsert_document(article)
-
                 results.append({"id": article.get("id"), "summary": article["summary"]})
             else:
                 logger.warning(
