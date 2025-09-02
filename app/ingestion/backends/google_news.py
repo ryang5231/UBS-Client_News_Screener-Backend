@@ -2,7 +2,9 @@ import re
 
 import feedparser
 
-from app.ingestion import config as ingest_config
+from app.config_loader import get_google_news_cfg
+
+_cfg = get_google_news_cfg()
 
 
 def build_query(person: str) -> str:
@@ -10,12 +12,15 @@ def build_query(person: str) -> str:
     return f'"{q}"'
 
 
-def query_person_feed(person: str, limit: int = 30):
-    url = ingest_config.GOOGLE_NEWS_RSS.format(
+def query_person_feed(person: str, limit: int | None = None):
+    # allow caller override; else fall back to YAML
+    use_limit = int(limit) if limit is not None else _cfg["default_limit"]
+
+    url = _cfg["rss_template"].format(
         query=build_query(person),
-        hl=ingest_config.HL,
-        gl=ingest_config.GL,
-        lang=ingest_config.LANG,
+        hl=_cfg["hl"],
+        gl=_cfg["gl"],
+        lang=_cfg["lang"],
     )
     d = feedparser.parse(url)
-    return list(d.get("entries", []))[:limit]
+    return list(d.get("entries", []))[:use_limit]

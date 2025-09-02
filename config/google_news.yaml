@@ -1,0 +1,7 @@
+# configs/google_news.yaml
+google_news:
+  rss_template: "https://news.google.com/rss/search?q={query}&hl={hl}&gl={gl}&ceid={gl}:{lang}"
+  hl: "en"
+  gl: "US"
+  lang: "en"
+  default_limit: 30
