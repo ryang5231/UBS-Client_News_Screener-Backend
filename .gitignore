@@ -52,3 +52,9 @@ Thumbs.db
 
 # Secrets
 *.env
+
+# Venv
+.venv/
+
+# Ignore data folder
+data/
