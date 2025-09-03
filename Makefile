@@ -70,3 +70,24 @@ help:
 	@echo "docker-up         - start dev stack (compose)"
 	@echo "docker-down       - stop dev stack"
 	@echo "freeze            - write requirements.lock from current env"
+
+# ===== Ingestion (local) =====
+.PHONY: ingest clean-ingest
+
+# Defaults you can override on the command line:
+PEOPLE ?= "Elon Musk,Jeff Bezos"
+LIMIT  ?= 10
+# You can pass extra CLI flags via EXTRA, e.g. EXTRA=--debug or EXTRA="--no-filter --debug"
+
+ingest:
+	@mkdir -p data
+	$(PY) -m app.ingestion.run \
+		--people $(PEOPLE) \
+		--limit $(LIMIT) \
+		--json  data/hnwi.json \
+		--excel data/hnwi.xlsx \
+		--out   data/hnwi.csv \
+		$(EXTRA)
+
+clean-ingest:
+	@rm -f data/hnwi.csv data/hnwi.json data/hnwi.jsonl data/hnwi.xlsx

@@ -52,3 +52,13 @@ Thumbs.db
 
 # Secrets
 *.env
+*.vscode
+*_local*
+*__pycache__/
+*.csv
+
+# Venv
+.venv/
+
+# Ignore data folder
+data/

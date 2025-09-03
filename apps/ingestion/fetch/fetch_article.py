@@ -1,0 +1,224 @@
+import re
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
+
+import requests
+from bs4 import BeautifulSoup, Comment
+from dateutil import parser as dtp
+from googlenewsdecoder import gnewsdecoder
+from newspaper import Article
+from readability import Document
+
+
+def _resolve_final_url(link: str, user_agent: str, timeout: int) -> tuple[str, str]:
+    """
+    Return (final_url, html).
+
+    Keep this minimal:
+      - If it's a Google News link, try googlenewsdecoder and just return the decoded URL (no fetch here).
+      - Else if it has ?url=, return that (no fetch).
+      - Else return the original link.
+
+    We'll do the actual fetching in fetch_and_parse with better headers & fallbacks.
+    """
+    print(f"[resolve] input: {link}")
+    pu = urlparse(link)
+    is_gnews = "news.google.com" in (pu.netloc or "")
+
+    # 1) Prefer googlenewsdecoder
+    if is_gnews:
+        try:
+            decoded = gnewsdecoder(link, interval=1)
+            if decoded.get("status") and decoded.get("decoded_url"):
+                real = decoded["decoded_url"]
+                print(f"[resolve] googlenewsdecoder -> {real}")
+                return real, ""  # return just the URL, defer fetch
+            else:
+                print(f"[resolve] decoder failed: {decoded.get('message')}")
+        except Exception as e:
+            print(f"[resolve] decoder exception: {e}")
+
+        # 2) Fallback: ?url= param if present
+        qs = parse_qs(pu.query or "")
+        qurl = qs.get("url", [None])[0]
+        if qurl:
+            print(f"[resolve] using ?url= param: {qurl}")
+            return qurl, ""
+
+    # 3) Not a Google News link → just return it
+    return link, ""
+
+
+def _iso_utc(dt) -> str:
+    if not dt:
+        return ""
+    if isinstance(dt, datetime):
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    try:
+        return dtp.parse(str(dt)).astimezone(timezone.utc).isoformat()
+    except Exception:
+        return ""
+
+
+def _source_from_url(url: str) -> str:
+    try:
+        return urlparse(url).netloc or ""
+    except Exception:
+        return ""
+
+
+def _clean_text(text: str) -> str:
+    text = (text or "").strip()
+    text = re.sub(r"\s+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return text.strip()
+
+
+def _get_headers(user_agent: str) -> dict:
+    return {
+        "User-Agent": user_agent,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://news.google.com/",
+        "Cache-Control": "no-cache",
+    }
+
+
+def _amp_candidates(url: str) -> list[str]:
+    """Generate a few AMP variants for stubborn publishers."""
+    host = _source_from_url(url)
+    cands = []
+    if "nytimes.com" in host:
+        if url.endswith(".html") and not url.endswith(".amp.html"):
+            cands.append(url.replace(".html", ".amp.html"))
+        if not url.rstrip("/").endswith("/amp"):
+            cands.append(url.rstrip("/") + "/amp")
+    if "washingtonpost.com" in host:
+        if "outputType=amp" not in url:
+            sep = "&" if "?" in url else "?"
+            cands.append(url + f"{sep}outputType=amp")
+        if not url.rstrip("/").endswith("/amp"):
+            cands.append(url.rstrip("/") + "/amp")
+    # generic
+    if not url.rstrip("/").endswith("/amp"):
+        cands.append(url.rstrip("/") + "/amp")
+    return cands
+
+
+def _fetch_html(url: str, user_agent: str, timeout: int) -> tuple[str, str]:
+    headers = _get_headers(user_agent)
+    print(f"[fetch] GET {url}")
+    r = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
+    r.raise_for_status()
+    return r.url, r.text or ""
+
+
+def _readability_extract(html: str) -> tuple[str, str]:
+    try:
+        doc = Document(html)
+        title = doc.short_title() or ""
+        article_html = doc.summary(html_partial=True)
+        soup = BeautifulSoup(article_html, "lxml")
+        for tag in soup(
+            ["script", "style", "noscript", "iframe", "header", "footer", "form"]
+        ):
+            tag.decompose()
+        for c in soup.find_all(string=lambda s: isinstance(s, Comment)):
+            c.extract()
+        parts = []
+        for p in soup.find_all(["p", "h2", "h3", "li"]):
+            txt = p.get_text(" ", strip=True)
+            if txt and len(txt) > 1:
+                parts.append(txt)
+        content = _clean_text("\n\n".join(parts))
+        return title.strip(), content
+    except Exception:
+        return "", ""
+
+
+def fetch_and_parse(url: str, user_agent: str, timeout: int = 15):
+    """
+    Steps:
+      1) Resolve Google News -> publisher URL (we only get the URL, no HTML).
+      2) Fetch publisher HTML with realistic headers.
+      3) Parse via Newspaper -> Readability -> <p> fallback.
+      4) If initial GET fails (403/timeout), try AMP variants (NYT/WaPo/generic).
+    """
+    final_url, html = _resolve_final_url(url, user_agent, timeout)
+    src = _source_from_url(final_url)
+
+    # 1) GET the publisher page if we don't already have HTML
+    if not html:
+        try:
+            final_url, html = _fetch_html(final_url, user_agent, timeout)
+            print(f"[fetch] OK {final_url} (len={len(html)})")
+        except requests.HTTPError as e:
+            print(f"[fetch] HTTPError {e.response.status_code} for {final_url}")
+        except requests.RequestException as e:
+            print(f"[fetch] RequestException: {e}")
+
+    # 2) If we still don't have usable HTML, try AMP variants
+    if not html or len(html) < 800:
+        for cand in _amp_candidates(final_url):
+            try:
+                u2, h2 = _fetch_html(cand, user_agent, timeout)
+                if len(h2) > len(html):
+                    final_url, html = u2, h2
+                    print(f"[amp] used {u2} (len={len(h2)})")
+                    break
+            except Exception as e:
+                print(f"[amp] fail {cand}: {e}")
+
+    # 3) Newspaper parse (prefers provided HTML)
+    title, content, publish_date = "", "", ""
+    try:
+        art = Article(url=final_url, language="en", browser_user_agent=user_agent)
+        if html:
+            art.set_html(html)
+            art.download_state = 2
+        else:
+            art.download()
+        art.parse()
+        title = (art.title or "").strip()
+        content = _clean_text(art.text or "")
+        publish_date = _iso_utc(art.publish_date)
+    except Exception as e:
+        print(f"[parse] newspaper error: {e}")
+
+    # 4) Readability fallback
+    if len(content) < 400 and html:
+        r_title, r_content = _readability_extract(html)
+        if r_content and len(r_content) > len(content):
+            content = r_content
+            if len(title) < 5 and r_title:
+                title = r_title
+            print(f"[parse] readability used (len={len(content)})")
+
+    # 5) <p> join fallback
+    if len(content) < 200 and html:
+        soup = BeautifulSoup(html, "lxml")
+        for tag in soup(
+            ["script", "style", "noscript", "iframe", "header", "footer", "form"]
+        ):
+            tag.decompose()
+        for c in soup.find_all(string=lambda s: isinstance(s, Comment)):
+            c.extract()
+        paras = [p.get_text(" ", strip=True) for p in soup.find_all("p")]
+        joined = _clean_text("\n\n".join([t for t in paras if t]))
+        if len(joined) > len(content):
+            content = joined
+            print(f"[parse] <p> fallback used (len={len(content)})")
+
+    if not title:
+        title = "Untitled"
+
+    return {
+        "url": final_url,
+        "title": title,
+        "content": content,
+        "publish_date": publish_date,
+        "source": src or _source_from_url(final_url),
+    }
