@@ -25,8 +25,13 @@ repos:
     rev: v1.10.0
     hooks:
       - id: mypy
-        args: ["--ignore-missing-imports"]
+        args:
+          - --ignore-missing-imports
+          - --install-types
+          - --non-interactive
         additional_dependencies:
           - pydantic>=2.6,<3.0
           - pydantic-settings>=2.2,<3.0
+          - types-requests
+          - types-python-dateutil
           - types-PyYAML

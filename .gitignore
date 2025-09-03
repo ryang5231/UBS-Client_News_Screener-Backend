@@ -56,3 +56,9 @@ Thumbs.db
 *_local*
 *__pycache__/
 *.csv
+
+# Venv
+.venv/
+
+# Ignore data folder
+data/
