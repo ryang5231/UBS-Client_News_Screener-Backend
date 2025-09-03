@@ -14,13 +14,6 @@ repos:
       - id: ruff
         args: [--fix]           # auto-fixes where safe
       - id: ruff-format         # ultra-fast formatter (compatible w/ black)
-        args: [--line-length=100]
-
-  - repo: https://github.com/psf/black
-    rev: 24.8.0
-    hooks:
-      - id: black
-        args: [--line-length=100]
 
   - repo: https://github.com/pycqa/isort
     rev: 5.13.2
@@ -41,3 +34,4 @@ repos:
           - pydantic-settings>=2.2,<3.0
           - types-requests
           - types-python-dateutil
+          - types-PyYAML

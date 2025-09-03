@@ -122,7 +122,9 @@ def _readability_extract(html: str) -> tuple[str, str]:
         title = doc.short_title() or ""
         article_html = doc.summary(html_partial=True)
         soup = BeautifulSoup(article_html, "lxml")
-        for tag in soup(["script", "style", "noscript", "iframe", "header", "footer", "form"]):
+        for tag in soup(
+            ["script", "style", "noscript", "iframe", "header", "footer", "form"]
+        ):
             tag.decompose()
         for c in soup.find_all(string=lambda s: isinstance(s, Comment)):
             c.extract()
@@ -198,7 +200,9 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15):
     # 5) <p> join fallback
     if len(content) < 200 and html:
         soup = BeautifulSoup(html, "lxml")
-        for tag in soup(["script", "style", "noscript", "iframe", "header", "footer", "form"]):
+        for tag in soup(
+            ["script", "style", "noscript", "iframe", "header", "footer", "form"]
+        ):
             tag.decompose()
         for c in soup.find_all(string=lambda s: isinstance(s, Comment)):
             c.extract()

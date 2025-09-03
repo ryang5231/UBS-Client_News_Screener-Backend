@@ -1,5 +1,5 @@
 # app/workers/ingest_news.py
-from app.ingestion.run import run_ingestion
+from apps.ingestion.run import run_ingestion
 
 
 def run_hnwi_ingest(people_csv: str, limit: int = 25) -> list[dict]:

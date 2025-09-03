@@ -12,4 +12,6 @@ LANG = os.getenv("INGEST_LANG", "en")
 HL = os.getenv("INGEST_HL", "en-US")
 GL = os.getenv("INGEST_GL", "US")
 
-GOOGLE_NEWS_RSS = "https://news.google.com/rss/search?q={query}&hl={hl}&gl={gl}&ceid={gl}:{lang}"
+GOOGLE_NEWS_RSS = (
+    "https://news.google.com/rss/search?q={query}&hl={hl}&gl={gl}&ceid={gl}:{lang}"
+)

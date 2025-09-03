@@ -59,14 +59,20 @@ def is_relevant_person_mention(
         )
     if _best_alias_hit(b, p):
         return True
-    if fuzz is not None and t and fuzz.token_set_ratio(p, t) >= max(72, fuzzy_threshold - 6):
+    if (
+        fuzz is not None
+        and t
+        and fuzz.token_set_ratio(p, t) >= max(72, fuzzy_threshold - 6)
+    ):
         return True
     if require_two_tokens and len(p.split()) < 2:
         return False
     if _NLP is not None and (t or b):
         doc = _NLP((title or "") + " " + (body[:2000] or ""))
         for ent in doc.ents:
-            if ent.label_ == "PERSON" and _norm(ent.text) in (ALIASES.get(p, set()) | {p}):
+            if ent.label_ == "PERSON" and _norm(ent.text) in (
+                ALIASES.get(p, set()) | {p}
+            ):
                 return True
     if (
         mode == "loose"
