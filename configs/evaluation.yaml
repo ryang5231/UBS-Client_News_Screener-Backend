@@ -1,0 +1,33 @@
+input:
+  file: "../data/hi.json"   # jsonl OR json (array or single object)
+  fields:
+    id: "id"
+    article: "content"
+    summary: "summary.summary_text"
+    model_name: "summary.model_type"
+
+logging:
+  level: "INFO"
+  file: null
+  progress_every: 100  # log a progress tick every N examples
+
+metrics:
+  factual_consistency:
+    method: "FactCC"             # Use FactCC for factual consistency checking
+  semantic_similarity:
+    language: "en"               # Use BERTScore (English model) to compare summary and source
+    # model_type:
+  redundancy:
+    ngram: 2                     # Compute unique bigram ratio for redundancy
+  readability: "FleschKincaid"   # Compute Flesch-Kincaid Grade level for readability
+  length: true                   # Include raw summary length (word count)
+  compression_ratio: true        # Include compression ratio = summary length / article length
+
+runtime:
+  device: "cuda"
+  bertscore_batch_size: 64
+
+output:
+  summary_table_file: "results/model_comparison_table.csv"
+  per_example_file: "results/per_example_scores.csv"
+  per_example: true
