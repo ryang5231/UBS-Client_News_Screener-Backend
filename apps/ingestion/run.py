@@ -7,14 +7,14 @@ from typing import Dict, List, Optional
 
 from dateutil import parser as dtp
 
-from app.ingestion import config as ingest_config
-from app.ingestion.fetch.fetch_article import fetch_and_parse
-from app.ingestion.nlp.person_filter import is_relevant_person_mention
-from app.ingestion.sources.google_news import query_person_feed
-from app.ingestion.store.csv_sink import write_csv
-from app.ingestion.store.excel_sink import write_excel_by_person
-from app.ingestion.store.json_sink import write_json, write_jsonl
-from app.ingestion.store.sqlite_sink import SQLiteSink
+from apps.ingestion import config as ingest_config
+from apps.ingestion.fetch.fetch_article import fetch_and_parse
+from apps.ingestion.nlp.person_filter import is_relevant_person_mention
+from apps.ingestion.sources.google_news import query_person_feed
+from apps.ingestion.store.csv_sink import write_csv
+from apps.ingestion.store.excel_sink import write_excel_by_person
+from apps.ingestion.store.json_sink import write_json, write_jsonl
+from apps.ingestion.store.sqlite_sink import SQLiteSink
 
 __all__ = ["run_ingestion"]
 
@@ -146,7 +146,9 @@ def run_ingestion(
 # --- CLI wrapper keeps backward compatibility ---
 def main():
     ap = argparse.ArgumentParser(description="HNWI News Ingestion Pipeline")
-    ap.add_argument("--people", required=True, type=str, help="Comma-separated list of names")
+    ap.add_argument(
+        "--people", required=True, type=str, help="Comma-separated list of names"
+    )
     ap.add_argument("--limit", type=int, default=ingest_config.MAX_PER_PERSON)
     ap.add_argument("--delay", type=float, default=ingest_config.DEFAULT_DELAY_S)
     ap.add_argument("--out", type=str, default=None, help="CSV file path")
@@ -180,7 +182,9 @@ def main():
         default="balanced",
         help="Relevance gate aggressiveness",
     )
-    ap.add_argument("--fuzzy-threshold", type=int, default=78, help="Fuzzy match threshold")
+    ap.add_argument(
+        "--fuzzy-threshold", type=int, default=78, help="Fuzzy match threshold"
+    )
     ap.add_argument(
         "--require-two-tokens",
         action="store_true",

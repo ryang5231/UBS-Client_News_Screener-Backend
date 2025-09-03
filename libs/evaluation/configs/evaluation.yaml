@@ -1,5 +1,5 @@
 input:
-  file: "../data/hi.json"   # jsonl OR json (array or single object)
+  file: "data/hi.json"   # jsonl OR json
   fields:
     id: "id"
     article: "content"

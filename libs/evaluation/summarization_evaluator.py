@@ -16,6 +16,12 @@ from transformers import BertForSequenceClassification, BertTokenizer
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 transformers.logging.set_verbosity_error()
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+EVAL_DIR = PROJECT_ROOT / "libs" / "evaluation"
+CONFIGS_DIR = EVAL_DIR / "configs"
+DATA_DIR = PROJECT_ROOT / "data"
+OUTPUTS_DIR = PROJECT_ROOT / "outputs"
+
 
 class SummarizationEvaluator:
     """
@@ -33,7 +39,9 @@ class SummarizationEvaluator:
 
     def __init__(self, config_path: str):
         # --- Load config ---
-        with open(config_path, "r") as cf:
+        full_path = CONFIGS_DIR / config_path
+
+        with open(full_path, "r") as cf:
             config = yaml.safe_load(cf)
         self.config = config or {}
 
@@ -57,14 +65,25 @@ class SummarizationEvaluator:
 
         # --- IO paths ---
         in_cfg = self.config.get("input", {}) or {}
-        self.input_path = self.config.get("input_path") or in_cfg.get("file")
+        raw_input_path = self.config.get("input_path") or in_cfg.get("file")
+        if raw_input_path:
+            raw_input_path = Path(raw_input_path)
+            if not raw_input_path.is_absolute():
+                raw_input_path = PROJECT_ROOT / raw_input_path
+        self.input_path = raw_input_path
         out_cfg = self.config.get("output", {}) or {}
         self.output_model_path = out_cfg.get("summary_table") or out_cfg.get(
             "summary_table_file"
         )
+        if self.output_model_path:
+            self.output_model_path = (PROJECT_ROOT / self.output_model_path).resolve()
         self.output_example_path = out_cfg.get("example_details") or out_cfg.get(
             "per_example_file"
         )
+        if self.output_example_path:
+            self.output_example_path = (
+                PROJECT_ROOT / self.output_example_path
+            ).resolve()
         self.output_example_enabled = out_cfg.get("per_example", True)
 
         # --- Field mapping (supports dotted paths) ---
