@@ -5,7 +5,7 @@ from typing import Any, Dict
 import httpx
 from dotenv import load_dotenv
 
-load_dotenv()  # load .env at import time
+load_dotenv()
 
 
 class LLMError(Exception): ...

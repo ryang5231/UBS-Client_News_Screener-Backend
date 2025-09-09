@@ -14,10 +14,10 @@ KEYWORDS = {
 
 def extract_signals(params):
     summary = params.get("summary", {})
-    text = " ".join(summary.get("bullets", [])).lower()
+    text = " ".join(summary.get("bullets", []))
     tags = set()
     for k, label in KEYWORDS.items():
-        if re.search(rf"\\b{k}\\w*\\b", text):
+        if re.search(rf"\b{k}\w*\b", text, flags=re.IGNORECASE):
             tags.add(label)
     signals = [{"kind": "INTEREST", "tag": t, "confidence": 0.7} for t in sorted(tags)]
     return {"result": signals}
