@@ -116,9 +116,9 @@ class Orchestrator:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mcp", default="config/mcp_servers.yaml")
-    ap.add_argument("--orch", default="config/orchestrator.yaml")
-    ap.add_argument("--routes", default="config/routes.yaml")
+    ap.add_argument("--mcp", default="../configs/mcp_servers.yaml")
+    ap.add_argument("--orch", default="../configs/orchestrator.yaml")
+    ap.add_argument("--routes", default="../configs/routes.yaml")
     ap.add_argument("--prompt", default="recent news about Elon Musk?")
     args = ap.parse_args()
 
