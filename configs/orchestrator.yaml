@@ -1,0 +1,19 @@
+defaults:
+  time_window_days: 7
+  max_docs: 20
+  max_bullets: 5
+
+hitl:
+  mode: self
+  min_confidence: 0.85   # used only if summarizer returns "confidence"
+
+logging:
+  level: INFO
+
+tools:
+  retriever:
+    search: "search"
+  summarizer:
+    summarize: "summarize"
+  advisory:
+    extract_signals: "extract_signals"

@@ -1,0 +1,10 @@
+intents:
+  - name: news_lookup
+    patterns: ["recent news", "latest", "news about", "what's new"]
+    slots: ["entity"]
+  - name: advisory_query
+    patterns: ["interests", "reinvestment", "opportunities"]
+    slots: ["entity"]
+  - name: summarize
+    patterns: ["summarize", "tl;dr"]
+    slots: ["entity"]
