@@ -3,14 +3,12 @@ import re
 import sys
 
 KEYWORDS = {
-    "ai": "AI",
-    "chip": "Semiconductors",
-    "gpu": "Semiconductors",
-    "space": "Space",
     "satellite": "Space",
-    "ev": "EVs",
+    "xai": "AI",
+    "ai": "AI",
     "battery": "EVs",
-    "green": "Sustainability",
+    "tesla": "EVs",
+    "factory": "Manufacturing",
 }
 
 

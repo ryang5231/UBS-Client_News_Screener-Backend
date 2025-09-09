@@ -47,8 +47,7 @@ class MCPProcess:
     def rpc(self, method: str, params: Dict[str, Any], timeout: float = 30.0) -> Any:
         if not (self.p and self.p.stdin and self.p.stdout):
             raise MCPToolError(f"{self.name}: not started")
-        msg = {"method": method, "params": params}
-        self.p.stdin.write(json.dumps(msg) + "\n")
+        self.p.stdin.write(json.dumps({"method": method, "params": params}) + "\n")
         self.p.stdin.flush()
         line = self.p.stdout.readline()
         if not line:

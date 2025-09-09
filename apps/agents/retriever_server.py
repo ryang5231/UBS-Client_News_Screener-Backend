@@ -2,34 +2,48 @@ import json
 import sys
 from datetime import datetime, timedelta
 
-
-# TODO: integrate your real scraper here.
-# For example:
-# from my_scraper import search_news
-def _fake_search(entity: str, since_days: int, limit: int):
-    now = datetime.utcnow()
-    return [
+FAKE_NEWS = {
+    "elon musk": [
         {
-            "url": f"https://news.example.com/{entity.replace(' ','_').lower()}/{i}",
-            "canonicalUrl": f"https://news.example.com/{entity.replace(' ','_').lower()}/{i}",
-            "title": f"{entity} headline {i}",
-            "text": f"Body text {i} about {entity}.",
-            "publishedAt": (now - timedelta(days=i)).isoformat() + "Z",
-            "entities": [entity],
-            "sourceRank": 0.9 - 0.1 * i,
-            "hash": f"fakehash{i}",
-        }
-        for i in range(min(limit, 5))
+            "url": "https://news.example.com/elon/0",
+            "canonicalUrl": "https://news.example.com/elon/0",
+            "title": "Elon Musk announces satellite expansion",
+            "text": "Expansion of satellite constellation with new funding.",
+            "publishedAt": (datetime.utcnow() - timedelta(hours=6)).isoformat() + "Z",
+            "entities": ["Elon Musk", "SpaceX"],
+            "sourceRank": 0.92,
+            "hash": "h0",
+        },
+        {
+            "url": "https://news.example.com/elon/1",
+            "canonicalUrl": "https://news.example.com/elon/1",
+            "title": "xAI releases research note",
+            "text": "xAI publishes findings on multimodal alignment.",
+            "publishedAt": (datetime.utcnow() - timedelta(days=1)).isoformat() + "Z",
+            "entities": ["Elon Musk", "xAI"],
+            "sourceRank": 0.85,
+            "hash": "h1",
+        },
+        {
+            "url": "https://news.example.com/elon/2",
+            "canonicalUrl": "https://news.example.com/elon/2",
+            "title": "Tesla updates factory roadmap",
+            "text": "Roadmap hints at next-gen battery pilots.",
+            "publishedAt": (datetime.utcnow() - timedelta(days=3)).isoformat() + "Z",
+            "entities": ["Elon Musk", "Tesla"],
+            "sourceRank": 0.88,
+            "hash": "h2",
+        },
     ]
+}
 
 
 def search(params):
-    entity = params.get("entity", "Unknown")
-    since_days = int(params.get("since_days", 7))
-    limit = int(params.get("limit", 20))
-    # Replace this with: docs = search_news(entity, since_days, limit)
-    docs = _fake_search(entity, since_days, limit)
-    return {"result": docs}
+    entity = (params.get("entity", "") or "").lower().strip()
+    # since_days = int(params.get("since_days", 7))
+    limit = int(params.get("limit", 5))
+    docs = FAKE_NEWS.get(entity, [])
+    return {"result": docs[:limit]}
 
 
 DISPATCH = {"search": search}
