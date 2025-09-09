@@ -1,14 +1,13 @@
 defaults:
   time_window_days: 7
-  max_docs: 20
+  max_docs: 5
   max_bullets: 5
-
-hitl:
-  mode: self
-  min_confidence: 0.85   # used only if summarizer returns "confidence"
 
 logging:
   level: INFO
+
+routing:
+  use_llm: true        # if false, falls back to regex patterns in routes.yaml
 
 tools:
   retriever:
