@@ -1,0 +1,36 @@
+image: python:3.8
+
+pipelines:
+  default:
+    - step:
+        name: Test
+        # caches:
+        #   - pip
+        script:
+          - echo "[TEST-STAGE] Starting..."
+      #   - if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+      #   - pip install pytest
+      #   - pytest -v tests/* --junitxml=test-reports/report.xml
+          - echo "[TEST-STAGE] Completed!"
+
+    - step:
+        name: Build Image
+        script:
+          - echo "[BUILD] Starting..."
+          - echo "[BUILD] Completed!"
+
+    - step:
+        name: Deploy Container on Azure
+        script:
+          - echo "[DEPLOY] Starting..."
+          # - pipe: atlassian/azure-aca-deploy:0.1.4
+          #   variables:
+          #     AZURE_CLIENT: '<string>'
+          #     AZURE_CLIENT_SECRET: '<string>'
+          #     AZURE_TENANT_ID: '<string>'
+          #     AZURE_RESOURCE_GROUP: '<string>'
+          #     AZURE_CONTAINER_APP_NAME: '<string>'
+          #     CONFIG_PATH: '<string>'
+          #     AZURE_SUBSCRIPTION: '<string>' # Optional.
+          #     DEBUG: '<boolean>' # Optional.
+          - echo "[DEPLOY] Completed!"
