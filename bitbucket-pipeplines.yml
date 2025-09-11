@@ -1,8 +1,7 @@
 image: python:3.8
 
-pipelines:
-  definitions:
-    steps:
+definitions:
+  steps:
     - step: &lint
         name: PR - Lint (Ruff)
         caches:
@@ -56,6 +55,7 @@ pipelines:
           #     DEBUG: '<boolean>' # Optional.
           - echo "[DEPLOY] Completed!"
 
+pipelines:
   pull-requests:
     "**":
       - step: *lint
