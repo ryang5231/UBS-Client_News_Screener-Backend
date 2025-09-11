@@ -71,13 +71,3 @@ pipelines:
     "v*":
       - step: *build_push
       - step: *deploy_azure
-
-  custom:
-    pull-requests:
-      - step: *lint
-      - step: *format
-      - step: *tests
-
-    deploy-azure:
-      - step: *build_push
-      - step: *deploy_azure
