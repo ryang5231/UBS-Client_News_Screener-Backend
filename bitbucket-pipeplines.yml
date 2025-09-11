@@ -1,0 +1,19 @@
+image: python:3.8
+
+pipelines:
+  default:
+    - step:
+        name: Install dependencies
+        caches:
+          - pip
+        script:
+          - pip install -r requirements.txt
+    - step:
+        name: Run tests
+        script:
+          - pytest tests/
+    - step:
+        name: Format and lint code
+        script:
+          - black .
+          - flake8 .
