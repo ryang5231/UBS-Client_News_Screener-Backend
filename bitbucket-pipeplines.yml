@@ -1,19 +1,97 @@
 image: python:3.8
 
 pipelines:
-  default:
-    - step:
-        name: Install dependencies
-        caches:
-          - pip
-        script:
-          - pip install -r requirements.txt
-    - step:
-        name: Run tests
-        script:
-          - pytest tests/
-    - step:
-        name: Format and lint code
-        script:
-          - black .
-          - flake8 .
+  pull-requests:
+    "**":
+      - step:
+          name: PR - Lint (Ruff)
+          caches:
+            - pip
+          script:
+            - python -V
+            - pip install --upgrade pip
+            - pip install -r requirements-dev.txt
+            - ruff --version
+            - ruff check .
+
+      - step:
+          name: PR - Format check (Ruff)
+          caches:
+            - pip
+          script:
+            - python -V
+            - pip install --upgrade pip
+            - pip install -r requirements-dev.txt
+            - ruff format --check .
+
+      - step:
+          name: PR - Tests (pytest)
+          caches:
+            - pip
+          script:
+            - python -V
+            - pip install --upgrade pip
+            - pip install -r requirements-dev.txt
+            - pytest -v tests/
+
+  branches:
+      main:
+      - step:
+          name: Build Image
+          script:
+            - echo "Building the Docker image..."
+      - step:
+          name: Deploy to Azure
+          script:
+            - echo "Deploying to Azure..."
+#     main:
+#       - step: &build_push
+#           name: Build & Push Docker image to ACR
+#           image: docker:24.0.5
+#           services:
+#             - docker
+#           caches:
+#             - docker
+#           script:
+#             - export IMAGE_TAG=${BITBUCKET_TAG:-$BITBUCKET_COMMIT}
+#             - docker version
+#             # Login to ACR using admin credentials (enable Admin user in ACR or use a robot account)
+#             - echo "$ACR_PASSWORD" | docker login "$ACR_LOGIN_SERVER" -u "$ACR_USERNAME" --password-stdin
+#             # Build, tag, push
+#             - docker build -t "$ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG" .
+#             - docker push "$ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG"
+#             # Also push :latest when building from main
+#             - if [ "$BITBUCKET_BRANCH" = "main" ]; then
+#                 docker tag "$ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG" "$ACR_LOGIN_SERVER/$IMAGE_NAME:latest";
+#                 docker push "$ACR_LOGIN_SERVER/$IMAGE_NAME:latest";
+#               fi
+
+#       - step: &deploy_webapp
+#           name: Deploy to Azure Web App (Containers)
+#           image: mcr.microsoft.com/azure-cli:2.63.0
+#           deployment: production
+#           script:
+#             # Login with service principal
+#             - az login --service-principal -u "$AZURE_SP_APP_ID" -p "$AZURE_SP_PASSWORD" --tenant "$AZURE_TENANT_ID"
+#             - export IMAGE_TAG=${BITBUCKET_TAG:-$BITBUCKET_COMMIT}
+#             # Point the Web App to the new container image in ACR
+#             - az webapp config container set \
+#                 --name "$AZURE_WEBAPP_NAME" \
+#                 --resource-group "$AZURE_RESOURCE_GROUP" \
+#                 --docker-custom-image-name "$ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG" \
+#                 --docker-registry-server-url "https://$ACR_LOGIN_SERVER" \
+#                 --docker-registry-server-user "$ACR_USERNAME" \
+#                 --docker-registry-server-password "$ACR_PASSWORD"
+#             - az webapp restart --name "$AZURE_WEBAPP_NAME" --resource-group "$AZURE_RESOURCE_GROUP"
+
+  # tags:
+  #   "v*":
+  #     - step: *build_push
+  #     - step:
+  #         <<: *deploy_webapp
+  #         name: Deploy release tag to Azure Web App
+
+# definitions:
+#   services:
+#     docker:
+#       memory: 2048
