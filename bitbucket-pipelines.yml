@@ -62,11 +62,6 @@ pipelines:
       - step: *format
       - step: *tests
 
-  branches:
-    main:
-      - step: *build_push
-      - step: *deploy_azure
-
   tags:
     "v*":
       - step: *build_push
