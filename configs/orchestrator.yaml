@@ -1,0 +1,29 @@
+defaults:
+  time_window_days: 7
+  max_docs: 5
+  max_bullets: 5
+
+logging:
+  level: INFO
+
+routing:
+  use_llm: true          # fallbacks to regex if LLM unavailable
+
+session_store:
+  kind: memory           # memory | redis
+  ttl_seconds: 3600      # 1 hour idle expiry
+
+tools:
+  retriever:
+    search: "search"
+  summarizer:
+    summarize: "summarize"
+  advisory:
+    extract_signals: "extract_signals"
+
+ui:
+  welcome_message: "Hi! I’m your advisor assistant. Ask me for recent news, interests, or summaries about a client or public figure."
+  quick_suggestions:
+    - "recent news about Elon Musk"
+    - "interests about Jensen Huang"
+    - "summarize latest on Nvidia"

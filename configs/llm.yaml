@@ -1,0 +1,11 @@
+provider: openrouter
+base_url: "https://openrouter.ai/api/v1"
+model: "deepseek/deepseek-chat-v3.1:free"  # or any OpenRouter model you prefer
+temperature: 0
+max_output_tokens: 512
+timeout_sec: 30
+
+# Optional OpenRouter attribution (populated from .env)
+headers:
+  HTTP-Referer: "${HTTP_REFERER}"
+  X-Title: "${X_TITLE}"

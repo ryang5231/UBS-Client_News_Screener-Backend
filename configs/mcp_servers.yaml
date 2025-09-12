@@ -1,0 +1,24 @@
+servers:
+  retriever:
+    enabled: true
+    transport: stdio
+    cmd: ["python", "-m", "agents.retriever_server"]
+    cwd: "C:/Users/juski/Desktop/fyp-ubs/fyp-ubs-backend/apps"
+    env: {}
+    timeout_sec: 40
+
+  summarizer:
+    enabled: true
+    transport: stdio
+    cmd: ["python", "-m", "agents.summarizer_server"]
+    cwd: "C:/Users/juski/Desktop/fyp-ubs/fyp-ubs-backend/apps"
+    env: {}
+    timeout_sec: 60
+
+  advisory:
+    enabled: true
+    transport: stdio
+    cmd: ["python", "-m", "agents.advisory_server"]
+    cwd: "C:/Users/juski/Desktop/fyp-ubs/fyp-ubs-backend/apps"
+    env: {}
+    timeout_sec: 20
