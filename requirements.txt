@@ -25,7 +25,6 @@ spacy==3.7.4          # optional; if you use the NER boost
 
 # --- HTTP / parsing / feeds ---
 feedparser==6.0.11
-beautifulsoup4==4.12.3
 pre-commit==4.3.0
 
 # --- Scheduling / background jobs ---
