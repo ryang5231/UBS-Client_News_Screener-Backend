@@ -2,12 +2,18 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
+import ftfy  # pip install ftfy
 import requests
 from bs4 import BeautifulSoup, Comment
 from dateutil import parser as dtp
 from googlenewsdecoder import gnewsdecoder
 from newspaper import Article
 from readability import Document
+
+
+def _fix_encoding(s: str) -> str:
+    """Fix common mojibake (weird chars like â€™ → ’)."""
+    return ftfy.fix_text(s or "").strip()
 
 
 def _resolve_final_url(link: str, user_agent: str, timeout: int) -> tuple[str, str]:
@@ -21,28 +27,29 @@ def _resolve_final_url(link: str, user_agent: str, timeout: int) -> tuple[str, s
 
     We'll do the actual fetching in fetch_and_parse with better headers & fallbacks.
     """
-    print(f"[resolve] input: {link}")
+    # print(f"[resolve] input: {link}")
     pu = urlparse(link)
     is_gnews = "news.google.com" in (pu.netloc or "")
 
-    # 1) Prefer googlenewsdecoder
     if is_gnews:
         try:
             decoded = gnewsdecoder(link, interval=1)
             if decoded.get("status") and decoded.get("decoded_url"):
                 real = decoded["decoded_url"]
-                print(f"[resolve] googlenewsdecoder -> {real}")
+                # print(f"[resolve] googlenewsdecoder -> {real}")
                 return real, ""  # return just the URL, defer fetch
             else:
-                print(f"[resolve] decoder failed: {decoded.get('message')}")
-        except Exception as e:
-            print(f"[resolve] decoder exception: {e}")
+                # print(f"[resolve] decoder failed: {decoded.get('message')}")
+                pass
+        except Exception:
+            # print(f"[resolve] decoder exception: {e}")
+            pass
 
         # 2) Fallback: ?url= param if present
         qs = parse_qs(pu.query or "")
         qurl = qs.get("url", [None])[0]
         if qurl:
-            print(f"[resolve] using ?url= param: {qurl}")
+            # print(f"[resolve] using ?url= param: {qurl}")
             return qurl, ""
 
     # 3) Not a Google News link → just return it
@@ -110,7 +117,7 @@ def _amp_candidates(url: str) -> list[str]:
 
 def _fetch_html(url: str, user_agent: str, timeout: int) -> tuple[str, str]:
     headers = _get_headers(user_agent)
-    print(f"[fetch] GET {url}")
+    # print(f"[fetch] GET {url}")
     r = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
     r.raise_for_status()
     return r.url, r.text or ""
@@ -139,26 +146,47 @@ def _readability_extract(html: str) -> tuple[str, str]:
         return "", ""
 
 
-def fetch_and_parse(url: str, user_agent: str, timeout: int = 15):
+def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = False):
     """
     Steps:
       1) Resolve Google News -> publisher URL (we only get the URL, no HTML).
       2) Fetch publisher HTML with realistic headers.
       3) Parse via Newspaper -> Readability -> <p> fallback.
       4) If initial GET fails (403/timeout), try AMP variants (NYT/WaPo/generic).
+      5) Drop empty/invalid articles (Untitled/MSN/no content).
     """
     final_url, html = _resolve_final_url(url, user_agent, timeout)
     src = _source_from_url(final_url)
+    if debug:
+        print(f"[start] input={url}, resolved={final_url}, src={src}")
 
     # 1) GET the publisher page if we don't already have HTML
     if not html:
         try:
             final_url, html = _fetch_html(final_url, user_agent, timeout)
-            print(f"[fetch] OK {final_url} (len={len(html)})")
+            if debug:
+                print(f"[fetch] OK {final_url} (len={len(html)})")
+
+            if "msn.com" in final_url:
+                soup = BeautifulSoup(html, "lxml")
+                canonical = soup.find("link", rel="canonical")
+                og_url = soup.find("meta", {"property": "og:url"})
+                real = None
+                if canonical and canonical.get("href"):
+                    real = canonical["href"]
+                elif og_url and og_url.get("content"):
+                    real = og_url["content"]
+
+                if not real or "msn.com" in real:
+                    if debug:
+                        print(f"[msn] dropping MSN-only wrapper: {final_url}")
+                    return None
         except requests.HTTPError as e:
-            print(f"[fetch] HTTPError {e.response.status_code} for {final_url}")
+            if debug:
+                print(f"[fetch] HTTPError {e.response.status_code} for {final_url}")
         except requests.RequestException as e:
-            print(f"[fetch] RequestException: {e}")
+            if debug:
+                print(f"[fetch] RequestException: {e}")
 
     # 2) If we still don't have usable HTML, try AMP variants
     if not html or len(html) < 800:
@@ -167,12 +195,14 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15):
                 u2, h2 = _fetch_html(cand, user_agent, timeout)
                 if len(h2) > len(html):
                     final_url, html = u2, h2
-                    print(f"[amp] used {u2} (len={len(h2)})")
+                    if debug:
+                        print(f"[amp] used {u2} (len={len(h2)})")
                     break
             except Exception as e:
-                print(f"[amp] fail {cand}: {e}")
+                if debug:
+                    print(f"[amp] fail {cand}: {e}")
 
-    # 3) Newspaper parse (prefers provided HTML)
+    # 3) Newspaper parse
     title, content, publish_date = "", "", ""
     try:
         art = Article(url=final_url, language="en", browser_user_agent=user_agent)
@@ -185,8 +215,13 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15):
         title = (art.title or "").strip()
         content = _clean_text(art.text or "")
         publish_date = _iso_utc(art.publish_date)
+        if debug:
+            print(
+                f"[parse] newspaper title='{title[:50]}', len(content)={len(content)}"
+            )
     except Exception as e:
-        print(f"[parse] newspaper error: {e}")
+        if debug:
+            print(f"[parse] newspaper error: {e}")
 
     # 4) Readability fallback
     if len(content) < 400 and html:
@@ -195,7 +230,8 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15):
             content = r_content
             if len(title) < 5 and r_title:
                 title = r_title
-            print(f"[parse] readability used (len={len(content)})")
+            if debug:
+                print(f"[parse] readability used (len={len(content)})")
 
     # 5) <p> join fallback
     if len(content) < 200 and html:
@@ -210,10 +246,17 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15):
         joined = _clean_text("\n\n".join([t for t in paras if t]))
         if len(joined) > len(content):
             content = joined
-            print(f"[parse] <p> fallback used (len={len(content)})")
+            if debug:
+                print(f"[parse] <p> fallback used (len={len(content)})")
 
-    if not title:
-        title = "Untitled"
+    # Drop empty/invalid results
+    if not title or title in ("Untitled", "MSN") or not content.strip():
+        if debug:
+            print(f"[drop] invalid article -> {final_url}")
+        return None
+
+    title = _fix_encoding(title)
+    content = _fix_encoding(content)
 
     return {
         "url": final_url,

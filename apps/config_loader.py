@@ -11,7 +11,7 @@ DEFAULT_CONFIG_PATHS = (
     # 1) explicit env var
     lambda: os.environ.get("APP_CONFIG_PATH"),
     # 2) repo root default (…/configs/google_news.yaml)
-    lambda: str(Path(__file__).resolve().parents[2] / "configs" / "google_news.yaml"),
+    lambda: str(Path(__file__).resolve().parents[2] / "configs" / "news_sources.yaml"),
 )
 
 
@@ -41,5 +41,17 @@ def get_google_news_cfg() -> Dict[str, Any]:
         "hl": cfg.get("hl", "en"),
         "gl": cfg.get("gl", "US"),
         "lang": cfg.get("lang", "en"),
+        "default_limit": int(cfg.get("default_limit", 30)),
+    }
+
+
+def get_yahoo_news_cfg() -> Dict[str, Any]:
+    cfg = load_config().get("yahoo_news", {})
+    # sensible defaults if keys missing
+    return {
+        "rss_template": cfg.get(
+            "rss_template",
+            "https://news.search.yahoo.com/rss?p={query}&ei=UTF-8",
+        ),
         "default_limit": int(cfg.get("default_limit", 30)),
     }

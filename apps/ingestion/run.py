@@ -10,7 +10,7 @@ from dateutil import parser as dtp
 from apps.ingestion import config as ingest_config
 from apps.ingestion.fetch.fetch_article import fetch_and_parse
 from apps.ingestion.nlp.person_filter import is_relevant_person_mention
-from apps.ingestion.sources.google_news import query_person_feed
+from apps.ingestion.sources import bing_news, google_news, yahoo_news
 from apps.ingestion.store.csv_sink import write_csv
 from apps.ingestion.store.excel_sink import write_excel_by_person
 from apps.ingestion.store.json_sink import write_json, write_jsonl
@@ -49,6 +49,7 @@ def run_ingestion(
     filter_mode: str = "balanced",
     fuzzy_threshold: int = 78,
     require_two_tokens: bool = False,
+    source: str = "google",
 ) -> List[Dict]:
     """
     Programmatic entry point. Returns a list[dict] of articles with fields:
@@ -63,22 +64,49 @@ def run_ingestion(
     db = SQLiteSink(sqlite_db) if sqlite_db else None
 
     for person in people:
-        items = query_person_feed(person, limit=per_person_limit)
+        kept, dropped = 0, 0
+
+        if source == "google":
+            items = google_news.query_person_feed(person, limit=per_person_limit)
+        elif source == "yahoo":
+            items = yahoo_news.query_person_feed(person, limit=per_person_limit)
+        elif source == "bing":
+            items = bing_news.query_person_feed(person, limit=per_person_limit)
+        elif source == "all":
+            g_items = google_news.query_person_feed(person, limit=per_person_limit)
+            # y_items = yahoo_news.query_person_feed(person, limit=per_person_limit)
+            b_items = bing_news.query_person_feed(person, limit=per_person_limit)
+            items = g_items + b_items
+        else:
+            raise ValueError(f"Unsupported source: {source}")
+
         if debug:
             print(f"[DEBUG] RSS items for {person}: {len(items)}")
         for idx, item in enumerate(items, 1):
             url = item.get("link") or item.get("id")
             if not url:
+                dropped += 1
                 if debug:
                     print(f"[DEBUG] ({person}) item#{idx}: missing URL")
                 continue
+
+            if "bing.com/news/apiclick" in url:
+                from urllib.parse import parse_qs, urlparse
+
+                qs = parse_qs(urlparse(url).query)
+                real = qs.get("url", [None])[0]
+                if real:
+                    if debug:
+                        print(f"[DEBUG] ({person}) resolved Bing redirect -> {real}")
+                    url = real
 
             art = fetch_and_parse(
                 url,
                 user_agent=ingest_config.USER_AGENT,
                 timeout=ingest_config.REQUEST_TIMEOUT_S,
             )
-            if not art:
+            if not art or not art.get("content"):
+                dropped += 1
                 if debug:
                     print(f"[DEBUG] ({person}) item#{idx}: fetch/parse failed -> {url}")
                 time.sleep(delay_s)
@@ -97,6 +125,7 @@ def run_ingestion(
                 )
             )
             if not passes:
+                dropped += 1
                 if debug:
                     print(f"[DEBUG] ({person}) filtered: {art['title'][:100]}")
                 time.sleep(delay_s)
@@ -104,6 +133,7 @@ def run_ingestion(
 
             key = sha1(f"{person}|{art['url']}")
             if key in seen:
+                dropped += 1
                 if debug:
                     print(f"[DEBUG] ({person}) dup -> {art['url']}")
                 time.sleep(delay_s)
@@ -119,6 +149,7 @@ def run_ingestion(
                 "content": art["content"],
             }
             results.append(rec)
+            kept += 1
 
             if db:
                 db.upsert(rec)
@@ -126,6 +157,9 @@ def run_ingestion(
             if debug:
                 print(f"[DEBUG] ({person}) ✅ kept: {art['title'][:100]}")
             time.sleep(delay_s)
+
+        if debug:
+            print(f"[SUMMARY] {person}: {kept} kept, {dropped} dropped")
 
     # Sort latest-first
     results.sort(key=_sort_key_publish_date, reverse=True)
@@ -190,6 +224,12 @@ def main():
         action="store_true",
         help="Require first+last tokens to match (disambiguates single-word names)",
     )
+    ap.add_argument(
+        "--source",
+        choices=["google", "yahoo", "bing", "all"],
+        default="google",
+        help="News source backend to use",
+    )
     args = ap.parse_args()
 
     run_ingestion(
@@ -206,6 +246,7 @@ def main():
         filter_mode=args.filter_mode,
         fuzzy_threshold=args.fuzzy_threshold,
         require_two_tokens=args.require_two_tokens,
+        source=args.source,
     )
 
 

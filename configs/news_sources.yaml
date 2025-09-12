@@ -5,3 +5,7 @@ google_news:
   gl: "US"
   lang: "en"
   default_limit: 30
+
+yahoo_news:
+  rss_template: "https://news.search.yahoo.com/rss?p={query}&ei=UTF-8"
+  default_limit: 30
