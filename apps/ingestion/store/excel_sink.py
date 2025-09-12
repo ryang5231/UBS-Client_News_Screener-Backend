@@ -3,7 +3,7 @@ from typing import Dict, List
 
 import pandas as pd
 
-FIELDS = ["person", "title", "publish_date", "url", "source", "content"]
+FIELDS = ["person", "title", "publish_date", "url", "source", "content", "comments"]
 
 
 def _sheet_name(s: str) -> str:

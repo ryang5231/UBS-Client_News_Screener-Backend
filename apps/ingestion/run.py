@@ -10,7 +10,7 @@ from dateutil import parser as dtp
 from apps.ingestion import config as ingest_config
 from apps.ingestion.fetch.fetch_article import fetch_and_parse
 from apps.ingestion.nlp.person_filter import is_relevant_person_mention
-from apps.ingestion.sources import bing_news, google_news, yahoo_news
+from apps.ingestion.sources import bing_news, google_news, reddit, yahoo_news
 from apps.ingestion.store.csv_sink import write_csv
 from apps.ingestion.store.excel_sink import write_excel_by_person
 from apps.ingestion.store.json_sink import write_json, write_jsonl
@@ -50,6 +50,9 @@ def run_ingestion(
     fuzzy_threshold: int = 78,
     require_two_tokens: bool = False,
     source: str = "google",
+    reddit_mode: str = "both",
+    reddit_time: str = "month",
+    reddit_max_comments: int = 20,
 ) -> List[Dict]:
     """
     Programmatic entry point. Returns a list[dict] of articles with fields:
@@ -72,53 +75,143 @@ def run_ingestion(
             items = yahoo_news.query_person_feed(person, limit=per_person_limit)
         elif source == "bing":
             items = bing_news.query_person_feed(person, limit=per_person_limit)
+        elif source == "reddit":
+            items = reddit.query_person_feed(
+                person,
+                limit=per_person_limit,
+                mode=reddit_mode,
+                time_filter=reddit_time,
+                max_comments=reddit_max_comments,
+                debug=debug,
+            )
         elif source == "all":
             g_items = google_news.query_person_feed(person, limit=per_person_limit)
-            # y_items = yahoo_news.query_person_feed(person, limit=per_person_limit)
             b_items = bing_news.query_person_feed(person, limit=per_person_limit)
-            items = g_items + b_items
+            r_items = reddit.query_person_feed(
+                person,
+                limit=per_person_limit,
+                mode=reddit_mode,
+                time_filter=reddit_time,
+                max_comments=reddit_max_comments,
+                debug=debug,
+            )
+            items = g_items + b_items + r_items
         else:
             raise ValueError(f"Unsupported source: {source}")
 
         if debug:
             print(f"[DEBUG] RSS items for {person}: {len(items)}")
+
         for idx, item in enumerate(items, 1):
-            url = item.get("link") or item.get("id")
-            if not url:
-                dropped += 1
-                if debug:
-                    print(f"[DEBUG] ({person}) item#{idx}: missing URL")
-                continue
+            # --- Branch: items from reddit vs items from RSS backends ---
+            if source == "reddit" or (
+                "source" in item and item.get("source") == "reddit"
+            ):
+                # reddit dict schema
+                url = item.get("url") or item.get("permalink")
+                title = item.get("title") or ""
+                content = item.get("content") or ""
+                publish_date = item.get("publish_date") or ""
+                src = item.get("source") or "reddit"
+                comments = item.get("comments")
 
-            if "bing.com/news/apiclick" in url:
-                from urllib.parse import parse_qs, urlparse
-
-                qs = parse_qs(urlparse(url).query)
-                real = qs.get("url", [None])[0]
-                if real:
+                if not url:
+                    dropped += 1
                     if debug:
-                        print(f"[DEBUG] ({person}) resolved Bing redirect -> {real}")
-                    url = real
+                        print(f"[DEBUG] ({person}) item#{idx}: reddit item missing URL")
+                    continue
 
-            art = fetch_and_parse(
-                url,
-                user_agent=ingest_config.USER_AGENT,
-                timeout=ingest_config.REQUEST_TIMEOUT_S,
-            )
-            if not art or not art.get("content"):
-                dropped += 1
-                if debug:
-                    print(f"[DEBUG] ({person}) item#{idx}: fetch/parse failed -> {url}")
-                time.sleep(delay_s)
-                continue
+                # If it's an external link and we have no content, try to fetch full article text
+                if "reddit.com" not in (url or "") and not content.strip():
+                    if url.lower().endswith(
+                        (".jpg", ".jpeg", ".png", ".gif", ".mp4", ".webm")
+                    ):
+                        if debug:
+                            print(
+                                f"[DEBUG] ({person}) item#{idx}: media-only post, keeping title+comments"
+                            )
+                    else:
+                        if debug:
+                            print(
+                                f"[DEBUG] ({person}) item#{idx}: fetching external article for reddit link: {url}"
+                            )
+                        art = fetch_and_parse(
+                            url,
+                            user_agent=ingest_config.USER_AGENT,
+                            timeout=ingest_config.REQUEST_TIMEOUT_S,
+                        )
+                        if art and art.get("content"):
+                            # enrich reddit record with fetched article content/title/source
+                            title = art.get("title") or title
+                            content = art.get("content") or content
+                            publish_date = art.get("publish_date") or publish_date
+                            src = art.get("source") or src
+                            comments = item.get("comments")
+                        else:
+                            if debug:
+                                print(
+                                    f"[DEBUG] ({person}) item#{idx}: external fetch failed; keeping selftext only"
+                                )
 
+                # Drop if still empty content (optional)
+                if not content.strip() and not (comments and len(comments) > 0):
+                    dropped += 1
+                    if debug:
+                        print(
+                            f"[DEBUG] ({person}) item#{idx}: empty post (no text, no comments) -> {url}"
+                        )
+                    time.sleep(delay_s)
+                    continue
+
+            else:
+                # --- normal RSS backends path (google/bing/yahoo) ---
+                url = item.get("link") or item.get("id")
+                if not url:
+                    dropped += 1
+                    if debug:
+                        print(f"[DEBUG] ({person}) item#{idx}: missing URL")
+                    continue
+
+                # Resolve Bing redirect in-place (you already had this)
+                if "bing.com/news/apiclick" in url:
+                    from urllib.parse import parse_qs, urlparse
+
+                    qs = parse_qs(urlparse(url).query)
+                    real = qs.get("url", [None])[0]
+                    if real:
+                        if debug:
+                            print(
+                                f"[DEBUG] ({person}) resolved Bing redirect -> {real}"
+                            )
+                        url = real
+
+                art = fetch_and_parse(
+                    url,
+                    user_agent=ingest_config.USER_AGENT,
+                    timeout=ingest_config.REQUEST_TIMEOUT_S,
+                )
+                if not art or not art.get("content"):
+                    dropped += 1
+                    if debug:
+                        print(
+                            f"[DEBUG] ({person}) item#{idx}: fetch/parse failed -> {url}"
+                        )
+                    time.sleep(delay_s)
+                    continue
+
+                title = art["title"]
+                content = art["content"]
+                publish_date = art["publish_date"] or (item.get("published") or "")
+                src = art["source"]
+
+            # --- common filter & dedupe for both branches ---
             passes = (
                 True
                 if no_filter
                 else is_relevant_person_mention(
                     person,
-                    art["title"],
-                    art["content"],
+                    title,
+                    content,
                     mode=filter_mode,
                     fuzzy_threshold=fuzzy_threshold,
                     require_two_tokens=require_two_tokens,
@@ -127,26 +220,27 @@ def run_ingestion(
             if not passes:
                 dropped += 1
                 if debug:
-                    print(f"[DEBUG] ({person}) filtered: {art['title'][:100]}")
+                    print(f"[DEBUG] ({person}) filtered: {title[:100]}")
                 time.sleep(delay_s)
                 continue
 
-            key = sha1(f"{person}|{art['url']}")
+            key = sha1(f"{person}|{url}")
             if key in seen:
                 dropped += 1
                 if debug:
-                    print(f"[DEBUG] ({person}) dup -> {art['url']}")
+                    print(f"[DEBUG] ({person}) dup -> {url}")
                 time.sleep(delay_s)
                 continue
             seen.add(key)
 
             rec = {
                 "person": person,
-                "title": art["title"],
-                "publish_date": art["publish_date"] or (item.get("published") or ""),
-                "url": art["url"],
-                "source": art["source"],
-                "content": art["content"],
+                "title": title,
+                "publish_date": publish_date,
+                "url": url,
+                "source": src,
+                "content": content,
+                "comments": comments,
             }
             results.append(rec)
             kept += 1
@@ -155,7 +249,7 @@ def run_ingestion(
                 db.upsert(rec)
 
             if debug:
-                print(f"[DEBUG] ({person}) ✅ kept: {art['title'][:100]}")
+                print(f"[DEBUG] ({person}) ✅ kept: {title[:100]}")
             time.sleep(delay_s)
 
         if debug:
@@ -226,10 +320,29 @@ def main():
     )
     ap.add_argument(
         "--source",
-        choices=["google", "yahoo", "bing", "all"],
+        choices=["google", "yahoo", "bing", "reddit", "all"],
         default="google",
         help="News source backend to use",
     )
+    ap.add_argument(
+        "--reddit-mode",
+        choices=["new", "top", "both"],
+        default="both",
+        help="For --source reddit/all: which Reddit ranking to use",
+    )
+    ap.add_argument(
+        "--reddit-time",
+        choices=["hour", "day", "week", "month", "year", "all"],
+        default="month",
+        help="For --source reddit/all with mode=top/both: time window for top search",
+    )
+    ap.add_argument(
+        "--reddit-max-comments",
+        type=int,
+        default=20,
+        help="Max comments to collect per reddit post",
+    )
+
     args = ap.parse_args()
 
     run_ingestion(
@@ -247,6 +360,9 @@ def main():
         fuzzy_threshold=args.fuzzy_threshold,
         require_two_tokens=args.require_two_tokens,
         source=args.source,
+        reddit_mode=args.reddit_mode,
+        reddit_time=args.reddit_time,
+        reddit_max_comments=args.reddit_max_comments,
     )
 
 

@@ -55,3 +55,11 @@ def get_yahoo_news_cfg() -> Dict[str, Any]:
         ),
         "default_limit": int(cfg.get("default_limit", 30)),
     }
+
+
+def get_blog_sources_cfg() -> Dict[str, Any]:
+    cfg = load_config().get("blog_sources", {})
+    return {
+        "feeds": cfg.get("feeds", []),
+        "default_limit": int(cfg.get("default_limit", 30)),
+    }

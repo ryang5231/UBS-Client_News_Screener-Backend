@@ -2,7 +2,7 @@ import csv
 import os
 from typing import Dict, List
 
-FIELDS = ["person", "title", "publish_date", "url", "source", "content"]
+FIELDS = ["person", "title", "publish_date", "url", "source", "content", "comments"]
 
 
 def write_csv(path: str, rows: List[Dict]) -> None:
