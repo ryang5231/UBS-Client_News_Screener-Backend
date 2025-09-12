@@ -1,60 +1,20 @@
 import argparse
 import json
+import os
 import re
 import sys
+from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import yaml
 from dotenv import load_dotenv
+from langgraph.graph import StateGraph
 from orchestrator.llm import LLMError, build_llm
 from orchestrator.mcp_client import MCPRegistry, MCPToolError
+from orchestrator.session_store import SessionStore, build_store
 
 load_dotenv()
-
-
-def render_chat(result: dict) -> str:
-    entity = result.get("entity", "").strip() or "the subject"
-    bullets = result.get("bullets", []) or []
-    citations = result.get("citations", []) or []
-    signals = result.get("signals", []) or []
-    confidence = result.get("confidence", None)
-
-    lines = [f"Here’s the latest on **{entity}** (last 7 days):", ""]
-    if bullets:
-        lines += [f"• {b}" for b in bullets]
-    else:
-        lines.append("_No recent articles found._")
-
-    # Advisory notes (INTEREST tags), if any
-    interest_tags = sorted(
-        {s.get("tag") for s in signals if s.get("kind") == "INTEREST" and s.get("tag")}
-    )
-    if interest_tags:
-        lines += [
-            "",
-            f"**Advisor notes — interests detected:** {', '.join(interest_tags)}",
-        ]
-
-    # Optional confidence line
-    if isinstance(confidence, (int, float)):
-        lines += ["", f"_Summary confidence: {confidence:.2f}_"]
-
-    # Sources
-    if citations:
-        lines += ["", "**Sources:**"]
-        for c in citations:
-            title = c.get("title", "Source")
-            url = c.get("url", "")
-            ts = c.get("publishedAt", "")
-            # Keep raw URL; your UI can render it as a link
-            lines.append(f"- {title} — {ts} — {url}")
-
-    return "\n".join(lines)
-
-
-def render_json(result: dict) -> str:
-    return json.dumps(result, indent=2)
 
 
 def load_yaml(path: str | Path) -> dict:
@@ -68,11 +28,11 @@ Return VALID JSON ONLY:
  "slots":{"entity":"<string or empty>","time_window":{"since_days":7}},
  "needs_clarification": false}
 Rules:
-- If the user asks 'recent news about X', intent=news_lookup; entity=X.
-- If they ask for interests/opportunities/reinvestment, intent=advisory_query.
-- If 'summarize ...', intent=summarize.
-- If entity missing, set entity="" and needs_clarification=true.
-- Default since_days=7 unless specified otherwise.
+- "recent news about X" => news_lookup (entity=X).
+- "interests/opportunities/reinvestment" => advisory_query.
+- "summarize ..." => summarize.
+- If entity missing, entity="" and needs_clarification=true.
+- Default since_days=7 unless specified.
 """
 
 
@@ -98,29 +58,144 @@ def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
     }
 
 
+def _state_to_dict(x):
+    """Coerce LangGraph return value to a plain dict, whether it's a dataclass or already a dict."""
+    if isinstance(x, dict):
+        return x
+    if is_dataclass(x):
+        return asdict(x)
+    try:
+        return dict(vars(x))
+    except Exception:
+        return {"_raw": x}
+
+
+# ---------- state model ----------
+@dataclass
+class GraphState:
+    text: str
+    intent: str = ""
+    entity: str = ""
+    since_days: int = 7
+    docs: List[Dict[str, Any]] = field(default_factory=list)
+    summary: Dict[str, Any] = field(default_factory=dict)
+    signals: List[Dict[str, Any]] = field(default_factory=list)
+    meta: Dict[str, Any] = field(default_factory=dict)
+    rendered: Optional[str] = None
+
+
+def render_chat(result: dict) -> str:
+    intent = result.get("intent", "")
+    entity = result.get("entity") or "the subject"
+    bullets = result.get("bullets", [])
+    citations = result.get("citations", [])
+    signals = result.get("signals", [])
+    confidence = result.get("confidence", None)
+    since_days = result.get("since_days", 7)
+
+    if not entity or entity == "the subject":
+        return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
+
+    # --- Advisory view: focus on interests first, avoid repeating full summary
+    if intent == "advisory_query":
+        lines = [f"**Advisor view for {entity}** (last {since_days} days):", ""]
+
+        if signals:
+            lines.append("Interests detected:")
+            for s in signals:
+                tag = s.get("tag") or "Unknown"
+                conf = s.get("confidence")
+                if isinstance(conf, (int, float)):
+                    lines.append(f"• {tag} ({conf:.2f})")
+                else:
+                    lines.append(f"• {tag}")
+        else:
+            lines.append("_No clear interests detected from recent coverage._")
+
+        # Brief rationale from 1–2 bullets
+        if bullets:
+            lines += ["", "_Why I think so (from recent coverage):_"]
+            for b in bullets[:2]:
+                lines.append(f"• {b}")
+
+        # Compact sources (top 3)
+        if citations:
+            lines += ["", "**Sources:**"]
+            for c in citations[:3]:
+                lines.append(
+                    f"- {c.get('title','Source')} — {c.get('publishedAt','')} — {c.get('url','')}"
+                )
+
+        return "\n".join(lines)
+
+    # --- News lookup / summarize: your original view
+    lines = [f"Here’s the latest on **{entity}** (last {since_days} days):", ""]
+    lines += [f"• {b}" for b in bullets] if bullets else ["_No recent articles found._"]
+
+    interest_tags = sorted(
+        {s.get("tag") for s in signals if s.get("kind") == "INTEREST" and s.get("tag")}
+    )
+    if interest_tags:
+        lines += [
+            "",
+            f"**Advisor notes — interests detected:** {', '.join(interest_tags)}",
+        ]
+
+    if isinstance(confidence, (int, float)):
+        lines += ["", f"_Summary confidence: {confidence:.2f}_"]
+
+    if citations:
+        lines += ["", "**Sources:**"]
+        for c in citations:
+            lines.append(
+                f"- {c.get('title','Source')} — {c.get('publishedAt','')} — {c.get('url','')}"
+            )
+    return "\n".join(lines)
+
+
+def render_welcome(cfg: dict) -> str:
+    ui = cfg.get("ui") or {}
+    msg = ui.get("welcome_message") or "Hi! How may I assist you today?"
+    qs = ui.get("quick_suggestions") or []
+    lines = [msg]
+    if qs:
+        lines += ["", "Try:", *[f"• {q}" for q in qs]]
+    return "\n".join(lines)
+
+
 class Orchestrator:
     def __init__(self, mcp_cfg: dict, orch_cfg: dict, routes_cfg: dict, llm_cfg: dict):
-        self.cfg, self.routes_cfg = orch_cfg, routes_cfg
+        self.cfg = orch_cfg
+        self.routes_cfg = routes_cfg
+
+        # MCP registry
         self.registry = MCPRegistry()
-        # MCP servers
         for name, s in mcp_cfg.get("servers", {}).items():
             if not s.get("enabled", True):
                 continue
-            if s.get("transport") == "stdio":
-                self.registry.register(name, s["cmd"], s.get("env"))
-        # LLM
+            if s.get("transport") != "stdio":
+                continue
+            self.registry.register(name, s["cmd"], s.get("env"), s.get("cwd"))
+
+        # LLM router (optional)
         self.llm = None
         if self.cfg.get("routing", {}).get("use_llm", True):
             try:
                 self.llm = build_llm(llm_cfg)
             except Exception as e:
-                print(f"[router] LLM unavailable: {e} (falling back to regex)")
+                print(f"[router] LLM unavailable: {e} (fallback to regex)")
 
-    def start(self):
-        self.registry.start_all()
+        # Session store (memory default; Redis if configured)
+        ss_cfg = self.cfg.get("session_store") or {}
+        self._ttl = int(ss_cfg.get("ttl_seconds", 3600))
+        kind = os.getenv("SESSION_STORE_KIND", ss_cfg.get("kind", "memory"))
+        self.sessions: SessionStore = build_store(kind, url=os.getenv("REDIS_URL"))
 
-    def stop(self):
-        self.registry.stop_all()
+        self._session_id: Optional[str] = None
+        self._session_mem: Dict[str, Any] = {}
+
+        # Build graph
+        self.app = self._build_graph()
 
     # MCP wrappers
     def retriever_search(self, entity: str, since_days: int, limit: int):
@@ -141,49 +216,57 @@ class Orchestrator:
         method = self.cfg["tools"]["advisory"]["extract_signals"]
         return self.registry.call("advisory", method, {"summary": summary})
 
-    def handle(self, user_text: str) -> Dict[str, Any]:
-        # 0) route with LLM, fallback to regex
+    # nodes
+    def _n_route(self, state: GraphState) -> GraphState:
         routed = None
         if self.llm:
             try:
-                routed = llm_route(self.llm, user_text)
+                routed = llm_route(self.llm, state.text)
             except LLMError as e:
-                print(f"[router-llm] {e}")
+                print(f"[route llm] {e}")
         if not routed:
-            routed = route_intent_regex(user_text, self.routes_cfg)
+            routed = route_intent_regex(state.text, self.routes_cfg)
 
-        intent = routed.get("intent", "smalltalk")
+        state.intent = routed.get("intent", "smalltalk")
         slots = routed.get("slots", {})
-        entity = (slots.get("entity") or "").strip()
-        since_days = int(
+        state.entity = (slots.get("entity") or "").strip()
+        state.since_days = int(
             slots.get("time_window", {}).get(
                 "since_days", self.cfg["defaults"]["time_window_days"]
             )
         )
+        state.meta["needs_clarification"] = routed.get("needs_clarification", False)
+
+        mem_entity = self._session_mem.get("entity")
+        if not state.entity and mem_entity:
+            state.entity = mem_entity
+            state.meta["used_memory_entity"] = True
+        return state
+
+    def _n_retrieve(self, state: GraphState) -> GraphState:
+        if (
+            state.intent not in {"news_lookup", "advisory_query", "summarize"}
+            or not state.entity
+        ):
+            return state
         limit = self.cfg["defaults"]["max_docs"]
+        state.docs = self.retriever_search(state.entity, state.since_days, limit)
+        return state
+
+    def _n_summarize(self, state: GraphState) -> GraphState:
+        if not state.docs:
+            return state
         max_bullets = self.cfg["defaults"]["max_bullets"]
+        state.summary = self.summarizer_summarize(state.docs, max_bullets=max_bullets)
+        return state
 
-        if intent not in {"news_lookup", "advisory_query", "summarize"} or not entity:
-            if routed.get("needs_clarification", False) or not entity:
-                return {
-                    "text": "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
-                }
-            return {
-                "text": "Try: 'recent news about <entity>' or 'interests about <entity>'"
-            }
-
-        # 1) retrieve (fake docs via MCP stub)
-        docs = self.retriever_search(entity, since_days, limit)
-
-        # 2) summarize
-        summary = self.summarizer_summarize(docs, max_bullets=max_bullets)
-
-        # 3) advisory tags
-        signals = []
+    def _n_advisory(self, state: GraphState) -> GraphState:
+        if not state.summary:
+            return state
         try:
-            signals = self.advisory_extract(summary)
+            state.signals = self.advisory_extract(state.summary)
         except MCPToolError as e:
-            signals = [
+            state.signals = [
                 {
                     "kind": "INTEREST",
                     "tag": "(advisory unavailable)",
@@ -191,17 +274,111 @@ class Orchestrator:
                     "error": str(e),
                 }
             ]
+        return state
 
-        # 4) response (no persistence/HITL yet)
-        bullets = summary.get("bullets", [])
-        citations = summary.get("citations", [])
-        return {
-            "intent": intent,
-            "entity": entity,
+    def _n_render(self, state: GraphState) -> GraphState:
+        bullets = state.summary.get("bullets", [])
+        citations = state.summary.get("citations", [])
+        result = {
+            "intent": state.intent,  # <= add this
+            "entity": state.entity,
+            "since_days": state.since_days,
             "bullets": bullets,
             "citations": citations,
-            "signals": signals,
-            "confidence": summary.get("confidence", None),
+            "signals": state.signals,
+            "confidence": state.summary.get("confidence"),
+        }
+        state.rendered = render_chat(result)
+        return state
+
+    def welcome(self, session_id: str = "default") -> Dict[str, Any]:
+        # initialize an empty session if not present
+        mem = self.sessions.get(session_id) or {}
+        self.sessions.set(session_id, mem, ttl_seconds=self._ttl)
+
+        text = render_welcome(self.cfg)
+        return {
+            "text": text,
+            "meta": {"intent": "admin", "session_id": session_id, "greeting": True},
+        }
+
+    def _build_graph(self):
+        g = StateGraph(GraphState)
+        g.add_node("route", self._n_route)
+        g.add_node("retrieve", self._n_retrieve)
+        g.add_node("summarize", self._n_summarize)
+        g.add_node("advisory", self._n_advisory)
+        g.add_node("render", self._n_render)
+        g.add_edge("route", "retrieve")
+        g.add_edge("retrieve", "summarize")
+        g.add_edge("summarize", "advisory")
+        g.add_edge("advisory", "render")
+        g.set_entry_point("route")
+        g.set_finish_point("render")
+        return g.compile()
+
+    def start(self):
+        self.registry.start_all()
+
+    def stop(self):
+        self.registry.stop_all()
+
+    def invoke(self, text: str, session_id: str = "default") -> Dict[str, Any]:
+        self._session_id = session_id
+        self._session_mem = self.sessions.get(session_id)  # should be {} if missing
+
+        if not text or not text.strip():
+            return self.welcome(session_id=session_id)
+
+        state = GraphState(text=text)
+        out_raw = self.app.invoke(state)  # may be a dict or a GraphState
+        out = _state_to_dict(out_raw)  # <-- normalize
+
+        # Pull fields from normalized dict
+        entity = out.get("entity")
+        since_days = out.get("since_days", 7)
+        docs_count = (
+            len(out.get("docs", [])) if isinstance(out.get("docs", []), list) else 0
+        )
+        summary = out.get("summary", {})
+        signals = out.get("signals", [])
+        rendered = out.get("rendered")
+        intent = out.get("intent", "")
+        meta = out.get("meta", {}) or {}
+
+        # Update and persist session memory
+        if entity:
+            self._session_mem["entity"] = entity
+        self.sessions.set(session_id, self._session_mem, ttl_seconds=self._ttl)
+
+        # If a node didn’t set `rendered`, render here from summary
+        if not rendered:
+            bullets = summary.get("bullets", [])
+            citations = summary.get("citations", [])
+            rendered = render_chat(
+                {
+                    "entity": entity,
+                    "since_days": since_days,
+                    "bullets": bullets,
+                    "citations": citations,
+                    "signals": signals,
+                    "confidence": summary.get("confidence"),
+                }
+            )
+
+        return {
+            "text": rendered,
+            "meta": {
+                "intent": intent,
+                "entity": entity,
+                "since_days": since_days,
+                "docs": docs_count,
+                "has_summary": bool(summary),
+                "signals": signals,
+                "needs_clarification": meta.get("needs_clarification", False),
+                "used_memory_entity": meta.get("used_memory_entity", False),
+                "session_id": session_id,
+            },
         }
 
 
@@ -212,7 +389,8 @@ def main():
     ap.add_argument("--routes", default="../configs/routes.yaml")
     ap.add_argument("--llm", default="../configs/llm.yaml")
     ap.add_argument("--prompt", default="recent news about Elon Musk?")
-    ap.add_argument("--render", choices=["json", "chat"], default="json")  # <--- NEW
+    ap.add_argument("--session", default="demo")
+    ap.add_argument("--render", choices=["chat", "json"], default="chat")
     args = ap.parse_args()
 
     mcp_cfg = load_yaml(args.mcp)
@@ -220,13 +398,13 @@ def main():
     routes_cfg = load_yaml(args.routes)
     llm_cfg = load_yaml(args.llm)
 
-    orch = Orchestrator(mcp_cfg, orch_cfg, routes_cfg, llm_cfg)
+    app = Orchestrator(mcp_cfg, orch_cfg, routes_cfg, llm_cfg)
     try:
-        orch.start()
-        result = orch.handle(args.prompt)
-        print(render_chat(result) if args.render == "chat" else render_json(result))
+        app.start()
+        result = app.invoke(args.prompt, session_id=args.session)
+        print(result["text"] if args.render == "chat" else json.dumps(result, indent=2))
     finally:
-        orch.stop()
+        app.stop()
 
 
 if __name__ == "__main__":

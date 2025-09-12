@@ -2,6 +2,7 @@ import json
 import sys
 from datetime import datetime, timedelta
 
+# TODO: THIS SECTION IS MOCKED
 FAKE_NEWS = {
     "elon musk": [
         {
@@ -37,10 +38,49 @@ FAKE_NEWS = {
     ]
 }
 
+JH_NEWS = [
+    {
+        "url": "https://news.example.com/jensen/0",
+        "canonicalUrl": "https://news.example.com/jensen/0",
+        "title": "NVIDIA details Blackwell platform rollout",
+        "text": "Huang outlines Blackwell shipping timeline and early customer adoption.",
+        "publishedAt": (datetime.utcnow() - timedelta(hours=4)).isoformat() + "Z",
+        "entities": ["Jensen Huang", "NVIDIA"],
+        "sourceRank": 0.91,
+        "hash": "jh0",
+    },
+    {
+        "url": "https://news.example.com/jensen/1",
+        "canonicalUrl": "https://news.example.com/jensen/1",
+        "title": "Jensen Huang meets key foundry partners",
+        "text": "Discussions focus on advanced packaging capacity and next-gen AI demand.",
+        "publishedAt": (datetime.utcnow() - timedelta(days=1)).isoformat() + "Z",
+        "entities": ["Jensen Huang", "NVIDIA", "TSMC"],
+        "sourceRank": 0.86,
+        "hash": "jh1",
+    },
+    {
+        "url": "https://news.example.com/jensen/2",
+        "canonicalUrl": "https://news.example.com/jensen/2",
+        "title": "NVIDIA expands AI cloud partnerships",
+        "text": "New collaborations to accelerate enterprise gen-AI workloads.",
+        "publishedAt": (datetime.utcnow() - timedelta(days=2)).isoformat() + "Z",
+        "entities": ["Jensen Huang", "NVIDIA", "AI"],
+        "sourceRank": 0.84,
+        "hash": "jh2",
+    },
+]
+
+FAKE_NEWS.update(
+    {
+        "jensen huang": JH_NEWS,
+        "jenson huang": JH_NEWS,
+    }
+)
+
 
 def search(params):
     entity = (params.get("entity", "") or "").lower().strip()
-    # since_days = int(params.get("since_days", 7))
     limit = int(params.get("limit", 5))
     docs = FAKE_NEWS.get(entity, [])
     return {"result": docs[:limit]}

@@ -2,6 +2,8 @@ import json
 import re
 import sys
 
+# TODO: THIS SECTION IS MOCKED
+
 KEYWORDS = {
     "satellite": "Space",
     "xai": "AI",

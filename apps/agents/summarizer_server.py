@@ -1,11 +1,12 @@
 import json
 import sys
 
+# TODO: THIS SECTION IS MOCKED
+
 
 def summarize(params):
     docs = params.get("docs", [])
-    bullets = []
-    cits = []
+    bullets, cits = [], []
     for d in docs[:5]:
         title = d.get("title", "(untitled)")
         bullets.append(f"{title}: key development summarized.")
