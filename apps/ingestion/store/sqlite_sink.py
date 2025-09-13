@@ -30,7 +30,7 @@ class SQLiteSink:
         self.conn.commit()
 
     def upsert(self, rec: dict):
-        h = sha1(f"{rec.get('person','')}|{rec.get('url','')}")
+        h = sha1(f"{rec.get('person', '')}|{rec.get('url', '')}")
         self.conn.execute(
             """INSERT OR IGNORE INTO articles
                (person,title,publish_date,url,source,content,url_hash)

@@ -1,0 +1,68 @@
+image: python:3.12
+
+definitions:
+  steps:
+    - step: &lint
+        name: PR - Lint (Ruff)
+        caches:
+            - pip
+        script:
+            - python -V
+            - pip install --upgrade pip
+            - pip install -r requirements-dev.txt
+            - ruff --version
+            - ruff check .
+
+    - step: &format
+        name: PR - Format check (Ruff)
+        caches:
+            - pip
+        script:
+            - python -V
+            - pip install --upgrade pip
+            - pip install -r requirements-dev.txt
+            - ruff format --check .
+
+    - step: &tests
+        name: PR - Tests (pytest)
+        caches:
+            - pip
+        script:
+            - python -V
+            - pip install --upgrade pip
+            - pip install -r requirements-dev.txt
+            - pytest -v tests/
+
+    - step: &build_push
+        name: Build Image
+        script:
+          - echo "[BUILD] Starting..."
+          - echo "[BUILD] Completed!"
+
+    - step: &deploy_azure
+        name: Deploy Container on Azure
+        script:
+          - echo "[DEPLOY] Starting..."
+          # - pipe: atlassian/azure-aca-deploy:0.1.4
+          #   variables:
+          #     AZURE_CLIENT: '<string>'
+          #     AZURE_CLIENT_SECRET: '<string>'
+          #     AZURE_TENANT_ID: '<string>'
+          #     AZURE_RESOURCE_GROUP: '<string>'
+          #     AZURE_CONTAINER_APP_NAME: '<string>'
+          #     CONFIG_PATH: '<string>'
+          #     AZURE_SUBSCRIPTION: '<string>' # Optional.
+          #     DEBUG: '<boolean>' # Optional.
+          - echo "[DEPLOY] Completed!"
+
+pipelines:
+  pull-requests:
+    "**":
+      - step: *lint
+      - step: *format
+      - step: *tests
+
+  tags:
+    "v*":
+      - step: *build_push
+      - step: *deploy_azure
