@@ -13,6 +13,7 @@ class StorageMCP:
         """
         Save a list of items (or a single item) to the specified Cosmos DB container.
         Uses upsert_item to avoid duplicates.
+        Skips items whose 'summary_text' contains an error.
         """
         if not data:
             print(f"[cosmos] No data to save to {container_name}", file=sys.stderr)
@@ -23,10 +24,18 @@ class StorageMCP:
         saved = 0
 
         for item in items:
+            summary_text = item.get("summary_text", "")
+            if "[error" in summary_text.lower():  # skip items with errors
+                print(
+                    f"[cosmos] Skipping item due to summarization error: {summary_text}",
+                    file=sys.stderr,
+                )
+                continue
+
             try:
                 container.upsert_item(item)  # avoids duplicates
                 saved += 1
             except exceptions.CosmosHttpResponseError as e:
-                print(f"[cosmos] failed to save item: {e}", file=sys.stderr)
+                print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
 
         print(f"[cosmos] Saved {saved} items to {container_name}", file=sys.stderr)

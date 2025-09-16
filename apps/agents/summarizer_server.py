@@ -4,9 +4,13 @@ import sys
 from datetime import datetime
 
 import requests
+import yaml
+
+with open("../configs/orchestrator.yaml") as f:
+    cfg = yaml.safe_load(f)
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL")
+OPENROUTER_MODEL = cfg["tools"]["summarizer"]["model"]
 
 
 def summarize_article(article_text: str, title: str) -> dict:
