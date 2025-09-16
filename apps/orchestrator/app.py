@@ -124,7 +124,7 @@ def render_chat(result: dict) -> str:
             lines += ["", "**Sources:**"]
             for c in citations[:3]:
                 lines.append(
-                    f"- {c.get('title','Source')} — {c.get('publishedAt','')} — {c.get('url','')}"
+                    f"- {c.get('title', 'Source')} — {c.get('publishedAt', '')} — {c.get('url', '')}"
                 )
 
         return "\n".join(lines)
@@ -149,7 +149,7 @@ def render_chat(result: dict) -> str:
         lines += ["", "**Sources:**"]
         for c in citations:
             lines.append(
-                f"- {c.get('title','Source')} — {c.get('publishedAt','')} — {c.get('url','')}"
+                f"- {c.get('title', 'Source')} — {c.get('publishedAt', '')} — {c.get('url', '')}"
             )
     return "\n".join(lines)
 

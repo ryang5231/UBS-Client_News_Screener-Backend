@@ -19,7 +19,7 @@ class OpenRouterLLM:
         self.max_output_tokens = cfg.get("max_output_tokens", 512)
         self.timeout = cfg.get("timeout_sec", 30)
         self.headers = {
-            "Authorization": f"Bearer {os.getenv('OPENROUTER_API_KEY','')}",
+            "Authorization": f"Bearer {os.getenv('OPENROUTER_API_KEY', '')}",
             "Content-Type": "application/json",
         }
         for k, v in (cfg.get("headers") or {}).items():
