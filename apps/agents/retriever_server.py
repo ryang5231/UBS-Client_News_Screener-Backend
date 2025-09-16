@@ -1,89 +1,64 @@
 import json
 import sys
-from datetime import datetime, timedelta
 
-# TODO: THIS SECTION IS MOCKED
-FAKE_NEWS = {
-    "elon musk": [
-        {
-            "url": "https://news.example.com/elon/0",
-            "canonicalUrl": "https://news.example.com/elon/0",
-            "title": "Elon Musk announces satellite expansion",
-            "text": "Expansion of satellite constellation with new funding.",
-            "publishedAt": (datetime.utcnow() - timedelta(hours=6)).isoformat() + "Z",
-            "entities": ["Elon Musk", "SpaceX"],
-            "sourceRank": 0.92,
-            "hash": "h0",
-        },
-        {
-            "url": "https://news.example.com/elon/1",
-            "canonicalUrl": "https://news.example.com/elon/1",
-            "title": "xAI releases research note",
-            "text": "xAI publishes findings on multimodal alignment.",
-            "publishedAt": (datetime.utcnow() - timedelta(days=1)).isoformat() + "Z",
-            "entities": ["Elon Musk", "xAI"],
-            "sourceRank": 0.85,
-            "hash": "h1",
-        },
-        {
-            "url": "https://news.example.com/elon/2",
-            "canonicalUrl": "https://news.example.com/elon/2",
-            "title": "Tesla updates factory roadmap",
-            "text": "Roadmap hints at next-gen battery pilots.",
-            "publishedAt": (datetime.utcnow() - timedelta(days=3)).isoformat() + "Z",
-            "entities": ["Elon Musk", "Tesla"],
-            "sourceRank": 0.88,
-            "hash": "h2",
-        },
-    ]
-}
-
-JH_NEWS = [
+# Mocked articles
+ARTICLES = [
     {
-        "url": "https://news.example.com/jensen/0",
-        "canonicalUrl": "https://news.example.com/jensen/0",
-        "title": "NVIDIA details Blackwell platform rollout",
-        "text": "Huang outlines Blackwell shipping timeline and early customer adoption.",
-        "publishedAt": (datetime.utcnow() - timedelta(hours=4)).isoformat() + "Z",
-        "entities": ["Jensen Huang", "NVIDIA"],
-        "sourceRank": 0.91,
-        "hash": "jh0",
+        "id": "1",
+        "title": "Tesla Stock Drops. Musk Now Has India to Worry About.",
+        "url": "https://www.barrons.com/articles/tesla-stock-price-musk-india-sales-6fac6a8a",
+        "content": "This copy is for your personal, non-commercial use only. Distribution and use of this material are governed by our Subscriber Agreement and by copyright law...",
+        "author": "Elon Musk",
+        "published_date": "2025-09-02T13:46:00Z",
+        "language": "en",
+        "tags": [],
+        "is_processed": False,
+        "created_at": "2025-09-02T14:00:00Z",
+        "updated_at": "2025-09-15T14:39:50.312696Z",
     },
     {
-        "url": "https://news.example.com/jensen/1",
-        "canonicalUrl": "https://news.example.com/jensen/1",
-        "title": "Jensen Huang meets key foundry partners",
-        "text": "Discussions focus on advanced packaging capacity and next-gen AI demand.",
-        "publishedAt": (datetime.utcnow() - timedelta(days=1)).isoformat() + "Z",
-        "entities": ["Jensen Huang", "NVIDIA", "TSMC"],
-        "sourceRank": 0.86,
-        "hash": "jh1",
+        "id": "2",
+        "title": "Opinion: Dr. Oz is saving the government more money than Elon Musk and ‘DOGE’ ever did",
+        "url": "https://www.marketwatch.com/story/dr-oz-is-saving-the-government-more-money-than-elon-musk-and-doge-ever-did-385f9a59",
+        "content": "Elon Musk’s leadership of the temporary “Department of Government Efficiency” dominated the beginning of President Donald Trump’s second term...",
+        "author": "Elon Musk",
+        "published_date": "2025-09-02T12:48:00Z",
+        "language": "en",
+        "summary": {
+            "summary_text": "The article discusses Dr. Oz's role in government efficiency, comparing his impact to Elon Musk's during Trump's second term.",
+            "model_type": "Helpful Summarizer",
+            "is_relevant": True,
+            "created_at": "2024-06-14T12:34:56.789Z",
+            "business_area": "Politics/Opinion",
+            "is_fact": False,
+        },
+        "tags": [],
+        "is_processed": False,
+        "created_at": "2025-09-02T13:00:00Z",
+        "updated_at": "2025-09-15T14:40:53.422703Z",
     },
     {
-        "url": "https://news.example.com/jensen/2",
-        "canonicalUrl": "https://news.example.com/jensen/2",
-        "title": "NVIDIA expands AI cloud partnerships",
-        "text": "New collaborations to accelerate enterprise gen-AI workloads.",
-        "publishedAt": (datetime.utcnow() - timedelta(days=2)).isoformat() + "Z",
-        "entities": ["Jensen Huang", "NVIDIA", "AI"],
-        "sourceRank": 0.84,
-        "hash": "jh2",
+        "id": "3",
+        "title": "Elon Musk ‘broadens’ anti-immigrant agenda with a show of support for Japan protest",
+        "url": "https://www.hindustantimes.com/world-news/elon-musk-broadens-anti-immigrant-agenda-with-a-show-of-support-for-japan-protest-101756786035766.html",
+        "content": "Billionaire Elon Musk on Monday voiced his support for an anti-immigration demonstration in Japan...",
+        "author": "Elon Musk",
+        "published_date": "2025-09-02T04:58:17Z",
+        "language": "en",
+        "tags": [],
+        "is_processed": False,
+        "created_at": "2025-09-02T05:30:00Z",
+        "updated_at": "2025-09-15T14:41:04.032224Z",
     },
 ]
 
-FAKE_NEWS.update(
-    {
-        "jensen huang": JH_NEWS,
-        "jenson huang": JH_NEWS,
-    }
-)
-
 
 def search(params):
-    entity = (params.get("entity", "") or "").lower().strip()
-    limit = int(params.get("limit", 5))
-    docs = FAKE_NEWS.get(entity, [])
-    return {"result": docs[:limit]}
+    """
+    Return all articles. Optional filtering by 'entity' is ignored.
+    """
+    # Always return all articles
+    return {"result": ARTICLES}
 
 
 DISPATCH = {"search": search}
@@ -95,13 +70,15 @@ def main():
             continue
         try:
             msg = json.loads(line)
-            m = msg.get("method")
-            p = msg.get("params", {})
-            fn = DISPATCH.get(m)
+            method = msg.get("method")
+            params = msg.get("params", {})
+            fn = DISPATCH.get(method)
             if not fn:
-                sys.stdout.write(json.dumps({"error": f"unknown method {m}"}) + "\n")
+                sys.stdout.write(
+                    json.dumps({"error": f"unknown method {method}"}) + "\n"
+                )
             else:
-                sys.stdout.write(json.dumps(fn(p)) + "\n")
+                sys.stdout.write(json.dumps(fn(params)) + "\n")
             sys.stdout.flush()
         except Exception as e:
             sys.stdout.write(json.dumps({"error": str(e)}) + "\n")
