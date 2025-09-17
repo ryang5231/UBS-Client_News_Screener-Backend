@@ -3,7 +3,6 @@ servers:
     enabled: true
     transport: stdio
     cmd: ["python", "-m", "agents.retriever_server"]
-    cwd: "/Users/oliverloh/Desktop/fyp-ubs/fyp-ubs-backend/apps"
     env: {}
     timeout_sec: 40
 
@@ -11,7 +10,6 @@ servers:
     enabled: true
     transport: stdio
     cmd: ["python", "-m", "agents.summarizer_server"]
-    cwd: "/Users/oliverloh/Desktop/fyp-ubs/fyp-ubs-backend/apps"
     env: {}
     timeout_sec: 60
 
@@ -19,6 +17,5 @@ servers:
     enabled: true
     transport: stdio
     cmd: ["python", "-m", "agents.advisory_server"]
-    cwd: "/Users/oliverloh/Desktop/fyp-ubs/fyp-ubs-backend/apps"
     env: {}
     timeout_sec: 20

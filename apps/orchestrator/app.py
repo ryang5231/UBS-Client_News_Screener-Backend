@@ -133,15 +133,6 @@ def render_chat(result: dict) -> str:
     lines = [f"Here’s the latest on **{entity}** (last {since_days} days):", ""]
     lines += [f"• {b}" for b in bullets] if bullets else ["_No recent articles found._"]
 
-    interest_tags = sorted(
-        {s.get("tag") for s in signals if s.get("kind") == "INTEREST" and s.get("tag")}
-    )
-    if interest_tags:
-        lines += [
-            "",
-            f"**Advisor notes — interests detected:** {', '.join(interest_tags)}",
-        ]
-
     if isinstance(confidence, (int, float)):
         lines += ["", f"_Summary confidence: {confidence:.2f}_"]
 
@@ -177,13 +168,14 @@ class Orchestrator:
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
         # MCP registry
+        app_cwd = os.getenv("APP_CWD")
         self.registry = MCPRegistry()
         for name, s in mcp_cfg.get("servers", {}).items():
             if not s.get("enabled", True):
                 continue
             if s.get("transport") != "stdio":
                 continue
-            self.registry.register(name, s["cmd"], s.get("env"), s.get("cwd"))
+            self.registry.register(name, s["cmd"], s.get("env"), app_cwd)
 
         # LLM router (optional)
         self.llm = None
