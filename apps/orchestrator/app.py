@@ -253,15 +253,28 @@ class Orchestrator:
             state.meta["used_memory_entity"] = True
         return state
 
+    def _n_clarify_entity(self, state: GraphState) -> GraphState:
+        if not state.entity:
+            state.meta["needs_clarification"] = True
+            # Optionally, you could set a rendered message immediately
+            state.rendered = "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
+            # Skip downstream agent calls by clearing intent if you want
+            # state.intent = "smalltalk"
+        return state
+
     def _n_retrieve(self, state: GraphState) -> GraphState:
-        if state.intent not in {"news_lookup", "advisory_query", "summarize"}:
+        # Skip retrieval if no entity
+        if (
+            state.intent not in {"news_lookup", "advisory_query", "summarize"}
+            or not state.entity
+        ):
             return state
         # Call retriever with entity and since_days; limit is ignored
         state.docs = self.retriever_search(state.entity, state.since_days, limit=None)
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
-        if not state.docs:
+        if not state.entity or not state.docs:
             return state
 
         max_bullets = self.cfg["defaults"]["max_bullets"]
@@ -291,7 +304,7 @@ class Orchestrator:
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
-        if not state.summary:
+        if not state.entity or not state.summary:
             return state
         try:
             state.signals = self.advisory_extract(state.summary)
@@ -352,12 +365,14 @@ class Orchestrator:
     def _build_graph(self):
         g = StateGraph(GraphState)
         g.add_node("route", self._n_route)
+        g.add_node("clarify_entity", self._n_clarify_entity)
         g.add_node("retrieve", self._n_retrieve)
         g.add_node("summarize", self._n_summarize)
         g.add_node("advisory", self._n_advisory)
         g.add_node("render", self._n_render)
 
-        g.add_edge("route", "retrieve")
+        g.add_edge("route", "clarify_entity")
+        g.add_edge("clarify_entity", "retrieve")
         g.add_edge("retrieve", "summarize")
         g.add_edge("summarize", "advisory")
         g.add_edge("advisory", "render")
