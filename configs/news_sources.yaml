@@ -6,13 +6,6 @@ google_news:
   lang: "en"
   default_limit: 30
 
-yahoo_news:
-  rss_template: "https://news.search.yahoo.com/rss?p={query}&ei=UTF-8"
-  default_limit: 30
-
-blog_sources:
-  default_limit: 30
-  feeds:
-    - "https://hnrss.org/newest?q={query}"
-    # - "https://www.reddit.com/r/technology/search.rss?q={query}"
-    # - "https://medium.com/feed/tag/{query}"
+# yahoo_news:
+#   rss_template: "https://news.search.yahoo.com/rss?p={query}&ei=UTF-8"
+#   default_limit: 30

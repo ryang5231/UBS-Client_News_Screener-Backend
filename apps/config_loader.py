@@ -45,21 +45,13 @@ def get_google_news_cfg() -> Dict[str, Any]:
     }
 
 
-def get_yahoo_news_cfg() -> Dict[str, Any]:
-    cfg = load_config().get("yahoo_news", {})
-    # sensible defaults if keys missing
-    return {
-        "rss_template": cfg.get(
-            "rss_template",
-            "https://news.search.yahoo.com/rss?p={query}&ei=UTF-8",
-        ),
-        "default_limit": int(cfg.get("default_limit", 30)),
-    }
-
-
-def get_blog_sources_cfg() -> Dict[str, Any]:
-    cfg = load_config().get("blog_sources", {})
-    return {
-        "feeds": cfg.get("feeds", []),
-        "default_limit": int(cfg.get("default_limit", 30)),
-    }
+# def get_yahoo_news_cfg() -> Dict[str, Any]:
+#     cfg = load_config().get("yahoo_news", {})
+#     # sensible defaults if keys missing
+#     return {
+#         "rss_template": cfg.get(
+#             "rss_template",
+#             "https://news.search.yahoo.com/rss?p={query}&ei=UTF-8",
+#         ),
+#         "default_limit": int(cfg.get("default_limit", 30)),
+#     }

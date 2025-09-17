@@ -16,8 +16,8 @@ GOOGLE_NEWS_RSS = (
     "https://news.google.com/rss/search?q={query}&hl={hl}&gl={gl}&ceid={gl}:{lang}"
 )
 
-# Yahoo News RSS template
-YAHOO_NEWS_RSS = os.getenv(
-    "INGEST_YAHOO_NEWS_RSS",
-    "https://news.search.yahoo.com/rss?p={query}&ei=UTF-8",
-)
+# # Yahoo News RSS template
+# YAHOO_NEWS_RSS = os.getenv(
+#     "INGEST_YAHOO_NEWS_RSS",
+#     "https://news.search.yahoo.com/rss?p={query}&ei=UTF-8",
+# )
