@@ -10,7 +10,7 @@ from dateutil import parser as dtp
 from apps.ingestion import config as ingest_config
 from apps.ingestion.fetch.fetch_article import fetch_and_parse
 from apps.ingestion.nlp.person_filter import is_relevant_person_mention
-from apps.ingestion.sources import bing_news, google_news
+from apps.ingestion.sources import bing_news, google_news, wiki_profile
 from apps.ingestion.store.csv_sink import write_csv
 from apps.ingestion.store.excel_sink import write_excel_by_person
 from apps.ingestion.store.json_sink import write_json, write_jsonl
@@ -48,6 +48,7 @@ def run_ingestion(
     debug: bool = False,
     filter_mode: str = "balanced",
     source: str = "google",
+    profile_json: Optional[str] = None,
 ) -> List[Dict]:
     """
     Programmatic entry point. Returns a list[dict] of articles with fields:
@@ -70,10 +71,27 @@ def run_ingestion(
         #     items = yahoo_news.query_person_feed(person, limit=per_person_limit)
         elif source == "bing":
             items = bing_news.query_person_feed(person, limit=per_person_limit)
+        elif source == "profile":
+            items = []
+            profile = wiki_profile.get_profile(person)
+            if profile:
+                items.append(profile)
+
+            if out_json and profile:
+                write_json(out_json, [profile])
+            if profile_json and profile:
+                write_json(profile_json, [profile])
+            continue
         elif source == "all":
             g_items = google_news.query_person_feed(person, limit=per_person_limit)
             b_items = bing_news.query_person_feed(person, limit=per_person_limit)
             items = g_items + b_items
+
+            profile = wiki_profile.get_profile(person)
+            if profile:
+                items.append(profile)
+                if profile_json:
+                    write_json(profile_json, [profile])
         else:
             raise ValueError(f"Unsupported source: {source}")
 
@@ -287,9 +305,15 @@ def main():
     )
     ap.add_argument(
         "--source",
-        choices=["google", "yahoo", "bing", "all"],
+        choices=["google", "yahoo", "bing", "profile", "all"],
         default="google",
         help="News source backend to use",
+    )
+    ap.add_argument(
+        "--profile-json",
+        type=str,
+        default=None,
+        help="JSON file path for profile data (for --source profile)",
     )
 
     args = ap.parse_args()
@@ -307,6 +331,7 @@ def main():
         debug=args.debug,
         filter_mode=args.filter_mode,
         source=args.source,
+        profile_json=args.profile_json,
     )
 
 

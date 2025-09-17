@@ -23,6 +23,7 @@ googlenewsdecoder==0.1.7
 spacy==3.7.4          # optional; if you use the NER boost
 ftfy==6.3.1
 praw==7.8.1
+Wikipedia-API==0.8.1
 
 # --- HTTP / parsing / feeds ---
 feedparser==6.0.11
