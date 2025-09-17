@@ -9,7 +9,7 @@ servers:
   summarizer:
     enabled: true
     transport: stdio
-    cmd: ["python", "-m", "agents.summarizer_server"]
+    cmd: ["python", "-m", "agents.summarizer.summarizer_server"]
     env: {}
     timeout_sec: 60
 
