@@ -10,7 +10,7 @@ from dateutil import parser as dtp
 from apps.ingestion import config as ingest_config
 from apps.ingestion.fetch.fetch_article import fetch_and_parse
 from apps.ingestion.nlp.person_filter import is_relevant_person_mention
-from apps.ingestion.sources import bing_news, google_news, reddit, yahoo_news
+from apps.ingestion.sources import bing_news, google_news
 from apps.ingestion.store.csv_sink import write_csv
 from apps.ingestion.store.excel_sink import write_excel_by_person
 from apps.ingestion.store.json_sink import write_json, write_jsonl
@@ -47,12 +47,7 @@ def run_ingestion(
     no_filter: bool = False,
     debug: bool = False,
     filter_mode: str = "balanced",
-    fuzzy_threshold: int = 78,
-    require_two_tokens: bool = False,
     source: str = "google",
-    reddit_mode: str = "both",
-    reddit_time: str = "month",
-    reddit_max_comments: int = 20,
 ) -> List[Dict]:
     """
     Programmatic entry point. Returns a list[dict] of articles with fields:
@@ -71,31 +66,14 @@ def run_ingestion(
 
         if source == "google":
             items = google_news.query_person_feed(person, limit=per_person_limit)
-        elif source == "yahoo":
-            items = yahoo_news.query_person_feed(person, limit=per_person_limit)
+        # elif source == "yahoo":
+        #     items = yahoo_news.query_person_feed(person, limit=per_person_limit)
         elif source == "bing":
             items = bing_news.query_person_feed(person, limit=per_person_limit)
-        elif source == "reddit":
-            items = reddit.query_person_feed(
-                person,
-                limit=per_person_limit,
-                mode=reddit_mode,
-                time_filter=reddit_time,
-                max_comments=reddit_max_comments,
-                debug=debug,
-            )
         elif source == "all":
             g_items = google_news.query_person_feed(person, limit=per_person_limit)
             b_items = bing_news.query_person_feed(person, limit=per_person_limit)
-            r_items = reddit.query_person_feed(
-                person,
-                limit=per_person_limit,
-                mode=reddit_mode,
-                time_filter=reddit_time,
-                max_comments=reddit_max_comments,
-                debug=debug,
-            )
-            items = g_items + b_items + r_items
+            items = g_items + b_items
         else:
             raise ValueError(f"Unsupported source: {source}")
 
@@ -213,8 +191,6 @@ def run_ingestion(
                     title,
                     content,
                     mode=filter_mode,
-                    fuzzy_threshold=fuzzy_threshold,
-                    require_two_tokens=require_two_tokens,
                 )
             )
             if not passes:
@@ -240,7 +216,6 @@ def run_ingestion(
                 "url": url,
                 "source": src,
                 "content": content,
-                "comments": comments,
             }
             results.append(rec)
             kept += 1
@@ -311,36 +286,10 @@ def main():
         help="Relevance gate aggressiveness",
     )
     ap.add_argument(
-        "--fuzzy-threshold", type=int, default=78, help="Fuzzy match threshold"
-    )
-    ap.add_argument(
-        "--require-two-tokens",
-        action="store_true",
-        help="Require first+last tokens to match (disambiguates single-word names)",
-    )
-    ap.add_argument(
         "--source",
-        choices=["google", "yahoo", "bing", "reddit", "all"],
+        choices=["google", "yahoo", "bing", "all"],
         default="google",
         help="News source backend to use",
-    )
-    ap.add_argument(
-        "--reddit-mode",
-        choices=["new", "top", "both"],
-        default="both",
-        help="For --source reddit/all: which Reddit ranking to use",
-    )
-    ap.add_argument(
-        "--reddit-time",
-        choices=["hour", "day", "week", "month", "year", "all"],
-        default="month",
-        help="For --source reddit/all with mode=top/both: time window for top search",
-    )
-    ap.add_argument(
-        "--reddit-max-comments",
-        type=int,
-        default=20,
-        help="Max comments to collect per reddit post",
     )
 
     args = ap.parse_args()
@@ -357,12 +306,7 @@ def main():
         no_filter=args.no_filter,
         debug=args.debug,
         filter_mode=args.filter_mode,
-        fuzzy_threshold=args.fuzzy_threshold,
-        require_two_tokens=args.require_two_tokens,
         source=args.source,
-        reddit_mode=args.reddit_mode,
-        reddit_time=args.reddit_time,
-        reddit_max_comments=args.reddit_max_comments,
     )
 
 
