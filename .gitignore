@@ -62,4 +62,4 @@ Thumbs.db
 
 # Ignore data folder
 data/
-apps/agents/advisory/tester
+apps/agents/advisory/results

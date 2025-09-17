@@ -3,11 +3,10 @@ import json
 import logging
 import os
 import ssl
-from datetime import datetime
-from typing import Dict, List
-
 import aiohttp
 import certifi
+from datetime import datetime, timezone
+from typing import Dict#, List
 from azure.cosmos import CosmosClient
 from dotenv import load_dotenv
 
@@ -74,7 +73,10 @@ class OpenRouterAdvisoryModel:
         ---
 
         Important: Every answer must be substantiated with references to the specific article(s) 
-        (e.g., by paraphrasing evidence and explicitly citing the article source or context). 
+        (e.g., by explicitly citing the article source or context). 
+        Sources must be cited in the following format:
+        [<integer: article_id>, <string: cited portion of the article>]
+        (e.g.: "net_worth_sgd_sources": [[1, "Article 1 states 'Musk’s net worth is $250B'"]])
         If no information is available from the articles, clearly state "Information not provided in articles".
         With reference to these combined summaries and your own knowledge, answer the following questions:
 
@@ -94,29 +96,28 @@ class OpenRouterAdvisoryModel:
 
         Respond ONLY in valid JSON with the following keys:
         {{
-        "net_worth_sgd": "string",
-        "net_worth_sgd_sources": ["string"]
-        "portfolio": "string",
-        "portfolio_sources": ["string"]
-        "associations": ["string"],
-        "associations_sources": ["string"]
-        "controversies": ["string"],
-        "controversies_sources": ["string"]
-        "investment_activeness": "string",
-        "investment_activeness_sources": ["string"]
-        "financial_decisions": ["string"],
-        "financial_decisions_sources": ["string"]
-        "public_sentiment": "string",
-        "public_sentiment_sources": ["string"]
-
-        "likelihood_to_use_services": number,
-        "likelihood_to_use_services_justification": ["string"]
-        "illegal_activity_risk": number,
-        "illegal_activity_risk_justification": ["string"]
-        "reputational_damage_risk": number,
-        "reputational_damage_risk_justification": ["string"]
-        "overall_suitability": number,
-        "overall_suitability_justification": ["string"]
+            "net_worth_sgd": "string",
+            "net_worth_sgd_sources": ["string"],
+            "portfolio": "string",
+            "portfolio_sources": ["string"],
+            "associations": ["string"],
+            "associations_sources": ["string"],
+            "controversies": ["string"],
+            "controversies_sources": ["string"],
+            "investment_activeness": "string",
+            "investment_activeness_sources": ["string"],
+            "financial_decisions": ["string"],
+            "financial_decisions_sources": ["string"],
+            "public_sentiment": "string",
+            "public_sentiment_sources": ["string"],
+            "likelihood_to_use_services": number,
+            "likelihood_to_use_services_justification": ["string"],
+            "illegal_activity_risk": number,
+            "illegal_activity_risk_justification": ["string"],
+            "reputational_damage_risk": number,
+            "reputational_damage_risk_justification": ["string"],
+            "overall_suitability": number,
+            "overall_suitability_justification": ["string"]
         }}
 
         Notes:
@@ -190,41 +191,43 @@ class OpenRouterAdvisoryModel:
                 "error": str(e),
             }
 
-async def process_articles_from_json(file_path: str, summarizer, max_words: int = 200):
-    with open(file_path, "r", encoding="utf-8") as f:
-        raw_articles = json.load(f)
+async def process_articles(advisor, news_articles: list = [], file_path: str = None, max_words: int = 200):
 
     results = []
-    with open(file_path, "r", encoding="utf-8") as f:
-        raw_articles = json.load(f)
-
-    # Group articles by author
-    articles_by_author = {}
-    for article in raw_articles:
-        author = article.get("author", "Unknown")
-        if author not in articles_by_author:
-            articles_by_author[author] = []
-        articles_by_author[author].append(article)
+    if file_path != None:
+        with open(file_path, "r", encoding="utf-8") as f:
+            raw_articles = json.load(f)
+    elif len(news_articles) != 0:
+        # Group articles by high net worth individual
+        articles_by_hnwi = {}
+        for article in news_articles:
+            hnwi_name = article.get("author", "Unknown")
+            if hnwi_name not in articles_by_hnwi:
+                articles_by_hnwi[hnwi_name] = []
+            articles_by_hnwi[hnwi_name].append(article)
+    else:
+        print("Error: news source not provided (no file path/Azure source)")
+        return
 
     results = []
-    for author, articles in articles_by_author.items():
+    for hnwi_name, articles in articles_by_hnwi.items():
         # Combine all article texts into one context
         combined_text = "\n\n".join(
             [f"Title: {a.get('title')}\nContent: {a.get('content')}" for a in articles if a.get("content")]
         )
 
-        logger.info(f"Processing {len(articles)} articles for {author}")
-        summary_result = await summarizer.advise(combined_text, author, max_words)
+        logger.info(f"Processing {len(articles)} articles for {hnwi_name}")
+        summary_result = await advisor.advise(combined_text, hnwi_name, max_words)
 
         if summary_result["success"]:
             results.append({
-                "author": author,
+                "hnwi_name": hnwi_name,
                 "articles_considered": [a.get("id") for a in articles],
                 "advisory": summary_result,
-                "updated_at": datetime.utcnow().isoformat() + "Z",
+                "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
             })
         else:
-            logger.warning(f"Failed to summarize articles for {author}: {summary_result.get('error')}")
+            logger.warning(f"Failed to summarize articles for {hnwi_name}: {summary_result.get('error')}")
 
     return results
 
@@ -237,12 +240,31 @@ async def main():
     if not openrouter_api_key:
         logger.error("Please set OPENROUTER_API_KEY in your .env file")
         return
+    
+    endpoint = os.getenv("COSMOS_ENDPOINT")
+    key = os.getenv("COSMOS_KEY")
+    db_name = os.getenv("COSMOSDB_NAME", "fyp-db")
+    container_name = os.getenv("COSMOS_CONTAINER", "articles")
+
+    client = CosmosClient(endpoint, key)
+    database = client.get_database_client(db_name)
+    container = database.get_container_client(container_name)
+
+    # Example query: select all items
+    query = "SELECT * FROM c"
+
+    news_articles = list(container.query_items(
+        query=query,
+        enable_cross_partition_query=True
+    ))
 
     pipeline = OpenRouterAdvisoryModel(openrouter_api_key)
-    summarized_results = await process_articles_from_json("tester/test.json", pipeline, max_words=100)
+    # advice = await process_articles(pipeline, file_path="sample_news_summaries.json", max_words=100)
+    advice = await process_articles(pipeline, news_articles=news_articles, max_words=100)
 
-    with open("sentiments_and_advice.json", "w", encoding="utf-8") as f:
-        json.dump(summarized_results, f, indent=2, ensure_ascii=False)
+    os.makedirs("results", exist_ok=True)
+    with open("results/sentiments_and_advice.json", "w", encoding="utf-8") as f:
+        json.dump(advice, f, indent=2, ensure_ascii=False)
 
     # print(f"✅ Completed {len(summarized_results)} summaries.")
     print("Advised Successfully!")
