@@ -75,12 +75,17 @@ def run_ingestion(
             items = []
             profile = wiki_profile.get_profile(person)
             if profile:
-                items.append(profile)
+                results.append(
+                    {
+                        "person": person,
+                        **profile,  # already has title, url, source, content, etc
+                    }
+                )
 
-            if out_json and profile:
-                write_json(out_json, [profile])
-            if profile_json and profile:
-                write_json(profile_json, [profile])
+                if out_json and profile:
+                    write_json(out_json, [profile])
+                if profile_json and profile:
+                    write_json(profile_json, [profile])
             continue
         elif source == "all":
             g_items = google_news.query_person_feed(person, limit=per_person_limit)
