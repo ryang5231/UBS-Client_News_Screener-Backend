@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from langgraph.graph import StateGraph
 from orchestrator.llm import LLMError, build_llm
 from orchestrator.mcp_client import MCPRegistry, MCPToolError
+from orchestrator.mcp_storage import StorageMCP
 from orchestrator.session_store import SessionStore, build_store
 
 load_dotenv()
@@ -78,7 +79,7 @@ class GraphState:
     entity: str = ""
     since_days: int = 7
     docs: List[Dict[str, Any]] = field(default_factory=list)
-    summary: Dict[str, Any] = field(default_factory=dict)
+    summary: list[dict[str, Any]] = field(default_factory=list)
     signals: List[Dict[str, Any]] = field(default_factory=list)
     meta: Dict[str, Any] = field(default_factory=dict)
     rendered: Optional[str] = None
@@ -123,7 +124,7 @@ def render_chat(result: dict) -> str:
             lines += ["", "**Sources:**"]
             for c in citations[:3]:
                 lines.append(
-                    f"- {c.get('title','Source')} — {c.get('publishedAt','')} — {c.get('url','')}"
+                    f"- {c.get('title', 'Source')} — {c.get('publishedAt', '')} — {c.get('url', '')}"
                 )
 
         return "\n".join(lines)
@@ -132,15 +133,6 @@ def render_chat(result: dict) -> str:
     lines = [f"Here’s the latest on **{entity}** (last {since_days} days):", ""]
     lines += [f"• {b}" for b in bullets] if bullets else ["_No recent articles found._"]
 
-    interest_tags = sorted(
-        {s.get("tag") for s in signals if s.get("kind") == "INTEREST" and s.get("tag")}
-    )
-    if interest_tags:
-        lines += [
-            "",
-            f"**Advisor notes — interests detected:** {', '.join(interest_tags)}",
-        ]
-
     if isinstance(confidence, (int, float)):
         lines += ["", f"_Summary confidence: {confidence:.2f}_"]
 
@@ -148,7 +140,7 @@ def render_chat(result: dict) -> str:
         lines += ["", "**Sources:**"]
         for c in citations:
             lines.append(
-                f"- {c.get('title','Source')} — {c.get('publishedAt','')} — {c.get('url','')}"
+                f"- {c.get('title', 'Source')} — {c.get('publishedAt', '')} — {c.get('url', '')}"
             )
     return "\n".join(lines)
 
@@ -168,14 +160,22 @@ class Orchestrator:
         self.cfg = orch_cfg
         self.routes_cfg = routes_cfg
 
+        # --- Cosmos DB setup ---
+        cosmos_url = os.getenv("COSMOS_ENDPOINT")
+        cosmos_key = os.getenv("COSMOS_KEY")
+        cosmos_db_name = os.getenv("COSMOSDB_NAME")
+        # container name
+        self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
+
         # MCP registry
+        app_cwd = os.getenv("APP_CWD")
         self.registry = MCPRegistry()
         for name, s in mcp_cfg.get("servers", {}).items():
             if not s.get("enabled", True):
                 continue
             if s.get("transport") != "stdio":
                 continue
-            self.registry.register(name, s["cmd"], s.get("env"), s.get("cwd"))
+            self.registry.register(name, s["cmd"], s.get("env"), app_cwd)
 
         # LLM router (optional)
         self.llm = None
@@ -198,12 +198,14 @@ class Orchestrator:
         self.app = self._build_graph()
 
     # MCP wrappers
-    def retriever_search(self, entity: str, since_days: int, limit: int):
+    def retriever_search(
+        self, entity: str, since_days: int, limit: Optional[int] = None
+    ):
         method = self.cfg["tools"]["retriever"]["search"]
         return self.registry.call(
             "retriever",
             method,
-            {"entity": entity, "since_days": since_days, "limit": limit},
+            {"entity": entity, "since_days": since_days},  # no limit param
         )
 
     def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
@@ -212,7 +214,7 @@ class Orchestrator:
             "summarizer", method, {"docs": docs, "max_bullets": max_bullets}
         )
 
-    def advisory_extract(self, summary: Dict[str, Any]):
+    def advisory_extract(self, summary: list[dict[str, Any]]):
         method = self.cfg["tools"]["advisory"]["extract_signals"]
         return self.registry.call("advisory", method, {"summary": summary})
 
@@ -243,25 +245,58 @@ class Orchestrator:
             state.meta["used_memory_entity"] = True
         return state
 
+    def _n_clarify_entity(self, state: GraphState) -> GraphState:
+        if not state.entity:
+            state.meta["needs_clarification"] = True
+            # Optionally, you could set a rendered message immediately
+            state.rendered = "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
+            # Skip downstream agent calls by clearing intent if you want
+            # state.intent = "smalltalk"
+        return state
+
     def _n_retrieve(self, state: GraphState) -> GraphState:
+        # Skip retrieval if no entity
         if (
             state.intent not in {"news_lookup", "advisory_query", "summarize"}
             or not state.entity
         ):
             return state
-        limit = self.cfg["defaults"]["max_docs"]
-        state.docs = self.retriever_search(state.entity, state.since_days, limit)
+        # Call retriever with entity and since_days; limit is ignored
+        state.docs = self.retriever_search(state.entity, state.since_days, limit=None)
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
-        if not state.docs:
+        if not state.entity or not state.docs:
             return state
+
         max_bullets = self.cfg["defaults"]["max_bullets"]
-        state.summary = self.summarizer_summarize(state.docs, max_bullets=max_bullets)
+
+        # 1️⃣ Summarize only unsummarized articles
+        docs_to_summarize = [d for d in state.docs if not d.get("summary")]
+        if docs_to_summarize:
+            summarized = self.summarizer_summarize(
+                docs_to_summarize, max_bullets=max_bullets
+            )
+            new_summaries = (
+                summarized.get("result", [])
+                if isinstance(summarized, dict)
+                else summarized
+            )
+
+            # Attach summaries back to the original docs
+            for d, s in zip(docs_to_summarize, new_summaries):
+                d["summary"] = s.get("summary", s)  # attach summary dict
+
+            # Save only the newly summarized articles
+            self.storage.save_to_container(docs_to_summarize, "articles")
+
+        # 2️⃣ Include all articles in state.summary
+        state.summary = state.docs.copy()
+
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
-        if not state.summary:
+        if not state.entity or not state.summary:
             return state
         try:
             state.signals = self.advisory_extract(state.summary)
@@ -277,17 +312,34 @@ class Orchestrator:
         return state
 
     def _n_render(self, state: GraphState) -> GraphState:
-        bullets = state.summary.get("bullets", [])
-        citations = state.summary.get("citations", [])
+        bullets, citations = [], []
+
+        if isinstance(state.summary, list):
+            for a in state.summary:
+                s = a.get("summary", {})
+                if s:
+                    bullets.append(s.get("summary_text", ""))
+                    citations.append(
+                        {
+                            "title": a.get("title", "Source"),
+                            "url": a.get("url"),
+                            "publishedAt": a.get("published_date"),
+                        }
+                    )
+        elif isinstance(state.summary, dict):
+            bullets = state.summary.get("bullets", [])
+            citations = state.summary.get("citations", [])
+
         result = {
-            "intent": state.intent,  # <= add this
+            "intent": state.intent,
             "entity": state.entity,
             "since_days": state.since_days,
             "bullets": bullets,
             "citations": citations,
             "signals": state.signals,
-            "confidence": state.summary.get("confidence"),
+            "confidence": None,  # could compute avg confidence if available
         }
+
         state.rendered = render_chat(result)
         return state
 
@@ -305,11 +357,14 @@ class Orchestrator:
     def _build_graph(self):
         g = StateGraph(GraphState)
         g.add_node("route", self._n_route)
+        g.add_node("clarify_entity", self._n_clarify_entity)
         g.add_node("retrieve", self._n_retrieve)
         g.add_node("summarize", self._n_summarize)
         g.add_node("advisory", self._n_advisory)
         g.add_node("render", self._n_render)
-        g.add_edge("route", "retrieve")
+
+        g.add_edge("route", "clarify_entity")
+        g.add_edge("clarify_entity", "retrieve")
         g.add_edge("retrieve", "summarize")
         g.add_edge("summarize", "advisory")
         g.add_edge("advisory", "render")
