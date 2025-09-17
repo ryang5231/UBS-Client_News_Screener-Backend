@@ -77,7 +77,7 @@ class OpenRouterAdvisoryModel:
         (e.g., by paraphrasing evidence and explicitly citing the article source or context). 
         If no information is available from the articles, clearly state "Information not provided in articles".
         With reference to these combined summaries and your own knowledge, answer the following questions:
-        
+
         1. What is {author}'s net worth? (Answer in terms of Singapore Dollars).
         2. Determine {author}'s current investment portfolio composition.
         3. List down all associations {author} has with any brand, company, or high net worth individual.
@@ -94,18 +94,35 @@ class OpenRouterAdvisoryModel:
 
         Respond ONLY in valid JSON with the following keys:
         {{
-          "net_worth_sgd": "string",
-          "portfolio": "string",
-          "associations": ["string"],
-          "controversies": ["string"],
-          "investment_activeness": "string",
-          "financial_decisions": ["string"],
-          "public_sentiment": "string",
-          "likelihood_to_use_services": number,
-          "illegal_activity_risk": number,
-          "reputational_damage_risk": number,
-          "overall_suitability": number
+        "net_worth_sgd": "string",
+        "net_worth_sgd_sources": ["string"]
+        "portfolio": "string",
+        "portfolio_sources": ["string"]
+        "associations": ["string"],
+        "associations_sources": ["string"]
+        "controversies": ["string"],
+        "controversies_sources": ["string"]
+        "investment_activeness": "string",
+        "investment_activeness_sources": ["string"]
+        "financial_decisions": ["string"],
+        "financial_decisions_sources": ["string"]
+        "public_sentiment": "string",
+        "public_sentiment_sources": ["string"]
+
+        "likelihood_to_use_services": number,
+        "likelihood_to_use_services_justification": ["string"]
+        "illegal_activity_risk": number,
+        "illegal_activity_risk_justification": ["string"]
+        "reputational_damage_risk": number,
+        "reputational_damage_risk_justification": ["string"]
+        "overall_suitability": number,
+        "overall_suitability_justification": ["string"]
         }}
+
+        Notes:
+        - Each key's value must be supported with explicit evidence from the articles whenever available.
+        - Use the "sources" array to list the relevant article titles, dates, or contexts that justify your answers.
+        - If an answer is not supported by any article, explicitly say so and do not fabricate information.
         """
 
         payload = {
@@ -222,7 +239,7 @@ async def main():
         return
 
     pipeline = OpenRouterAdvisoryModel(openrouter_api_key)
-    summarized_results = await process_articles_from_json("test.json", pipeline, max_words=100)
+    summarized_results = await process_articles_from_json("tester/test.json", pipeline, max_words=100)
 
     with open("sentiments_and_advice.json", "w", encoding="utf-8") as f:
         json.dump(summarized_results, f, indent=2, ensure_ascii=False)
