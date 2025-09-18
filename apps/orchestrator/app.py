@@ -213,7 +213,7 @@ class Orchestrator:
         )
 
     def advisory_extract(self, summary: Dict[str, Any]):
-        method = self.cfg["tools"]["advisory"]["extract_sentiments"]
+        method = self.cfg["tools"]["advisory"]["extract_signals"]
         return self.registry.call("advisory", method, {"summary": summary})
 
     # nodes
