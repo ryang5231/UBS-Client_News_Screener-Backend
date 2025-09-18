@@ -10,10 +10,11 @@ from typing import Any, Dict, List, Optional
 import yaml
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
-from orchestrator.llm import LLMError, build_llm
-from orchestrator.mcp_client import MCPRegistry, MCPToolError
-from orchestrator.mcp_storage import StorageMCP
-from orchestrator.session_store import SessionStore, build_store
+
+from apps.orchestrator.llm import LLMError, build_llm
+from apps.orchestrator.mcp_client import MCPRegistry, MCPToolError
+from apps.orchestrator.mcp_storage import StorageMCP
+from apps.orchestrator.session_store import SessionStore, build_store
 
 load_dotenv()
 
@@ -161,9 +162,9 @@ class Orchestrator:
         self.routes_cfg = routes_cfg
 
         # --- Cosmos DB setup ---
-        cosmos_url = os.getenv("COSMOS_ENDPOINT")
-        cosmos_key = os.getenv("COSMOS_KEY")
-        cosmos_db_name = os.getenv("COSMOSDB_NAME")
+        cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
+        cosmos_key = os.getenv("COSMOS_KEY", "")
+        cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         # container name
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
