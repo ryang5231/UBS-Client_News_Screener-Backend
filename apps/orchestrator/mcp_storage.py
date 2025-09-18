@@ -1,4 +1,6 @@
+import re
 import sys
+from uuid import uuid4
 
 from azure.cosmos import CosmosClient, exceptions
 
@@ -8,6 +10,23 @@ class StorageMCP:
         """Initialize Cosmos DB client and database reference."""
         self.cosmos_client = CosmosClient(cosmos_url, cosmos_key)
         self.db = self.cosmos_client.get_database_client(db_name)
+
+    def _prepare_cosmos_doc(self, item: dict) -> dict:
+        """
+        Ensure the document has a valid 'id' and partition key before saving to CosmosDB.
+        """
+        # 1. Ensure an 'id' exists
+        if "id" not in item or not item["id"]:
+            item["id"] = str(uuid4())
+
+        # 2. Sanitize 'id' to remove illegal characters (#, ?, /, \)
+        item["id"] = re.sub(r"[#?/\\]", "-", str(item["id"]))
+
+        # 3. Ensure partition key exists — Cosmos container likely uses `/source`
+        if "source" not in item or not item["source"]:
+            item["source"] = "unknown"
+
+        return item
 
     def save_to_container(self, data, container_name: str):
         """
@@ -25,15 +44,21 @@ class StorageMCP:
 
         for item in items:
             summary_text = item.get("summary_text", "")
-            if "[error" in summary_text.lower():  # skip items with errors
+
+            # Skip invalid summaries
+            if "[error" in summary_text.lower():
                 print(
                     f"[cosmos] Skipping item due to summarization error: {summary_text}",
                     file=sys.stderr,
                 )
                 continue
 
+            # ✅ Prepare and clean document before saving
+            clean_item = self._prepare_cosmos_doc(item)
+
             try:
-                container.upsert_item(item)  # avoids duplicates
+                # print(f"[DEBUG] Saving item to Cosmos: {clean_item}", file=sys.stderr)
+                container.upsert_item(clean_item)  # avoids duplicates
                 saved += 1
             except exceptions.CosmosHttpResponseError as e:
                 print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
