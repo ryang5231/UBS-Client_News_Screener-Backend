@@ -58,7 +58,7 @@ class OpenRouterAdvisoryModel:
             "Content-Type": "application/json",
         }
 
-    async def advise(self, text: str, author: str, max_words: int = 150) -> Dict:
+    async def extract_sentiments(self, text: str, author: str, max_words: int = 150) -> Dict:
         prompt = f"""
         You are an experienced investment bank advisor tasked with doing background research on 
         individuals for the bank to assess their suitability as a potential client for investment banking.
@@ -192,24 +192,22 @@ class OpenRouterAdvisoryModel:
             }
 
 async def process_articles(advisor, news_articles: list = [], file_path: str = None, max_words: int = 200):
-
     results = []
-    if file_path != None:
-        with open(file_path, "r", encoding="utf-8") as f:
-            raw_articles = json.load(f)
-    elif len(news_articles) != 0:
+    articles_by_hnwi = {}
+    if file_path is None or len(news_articles) == 0:
+        logger.error("Error: news source not provided (no file path/Azure source)")
+        return
+    else:
+        if file_path is not None:
+            with open(file_path, "r", encoding="utf-8") as f:
+                news_articles = json.load(f)
         # Group articles by high net worth individual
-        articles_by_hnwi = {}
         for article in news_articles:
             hnwi_name = article.get("author", "Unknown")
             if hnwi_name not in articles_by_hnwi:
                 articles_by_hnwi[hnwi_name] = []
             articles_by_hnwi[hnwi_name].append(article)
-    else:
-        print("Error: news source not provided (no file path/Azure source)")
-        return
-
-    results = []
+        
     for hnwi_name, articles in articles_by_hnwi.items():
         # Combine all article texts into one context
         combined_text = "\n\n".join(
@@ -217,7 +215,7 @@ async def process_articles(advisor, news_articles: list = [], file_path: str = N
         )
 
         logger.info(f"Processing {len(articles)} articles for {hnwi_name}")
-        summary_result = await advisor.advise(combined_text, hnwi_name, max_words)
+        summary_result = await advisor.extract_sentiments(combined_text, hnwi_name, max_words)
 
         if summary_result["success"]:
             results.append({
@@ -235,6 +233,8 @@ async def process_articles(advisor, news_articles: list = [], file_path: str = N
 # -------------------------
 # Main execution
 # -------------------------
+DISPATCH = {"advise": OpenRouterAdvisoryModel.extract_sentiments}
+
 async def main():
     openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
     if not openrouter_api_key:
@@ -267,7 +267,7 @@ async def main():
         json.dump(advice, f, indent=2, ensure_ascii=False)
 
     # print(f"✅ Completed {len(summarized_results)} summaries.")
-    print("Advised Successfully!")
+    logger.info("Advised Successfully!")
 
 
 if __name__ == "__main__":

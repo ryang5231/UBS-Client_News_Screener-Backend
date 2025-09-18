@@ -213,7 +213,7 @@ class Orchestrator:
         )
 
     def advisory_extract(self, summary: Dict[str, Any]):
-        method = self.cfg["tools"]["advisory"]["extract_signals"]
+        method = self.cfg["tools"]["advisory"]["extract_sentiments"]
         return self.registry.call("advisory", method, {"summary": summary})
 
     # nodes
@@ -380,6 +380,26 @@ class Orchestrator:
                 "session_id": session_id,
             },
         }
+    
+    def invoke_tool(self, tool: str, payload: dict) -> dict:
+        """
+        Directly invoke a specific MCP tool without running the workflow graph.
+        """
+        if tool == "retriever":
+            method = self.cfg["tools"]["retriever"]["search"]
+            return self.registry.call("retriever", method, payload)
+
+        elif tool == "summarizer":
+            method = self.cfg["tools"]["summarizer"]["summarize"]
+            return self.registry.call("summarizer", method, payload)
+
+        elif tool == "advisory":
+            method = self.cfg["tools"]["advisory"]["extract_sentiments"]
+            return self.registry.call("advisory", method, payload)
+
+        else:
+            raise ValueError(f"Unknown tool: {tool}")
+
 
 
 def main():
