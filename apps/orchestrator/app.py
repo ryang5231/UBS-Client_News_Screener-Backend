@@ -378,7 +378,7 @@ class Orchestrator:
                         {
                             "title": a.get("title", "Source"),
                             "url": a.get("url"),
-                            "publishedAt": a.get("published_date"),
+                            "publishedAt": a.get("publish_date"),
                         }
                     )
         elif isinstance(state.summary, dict):
