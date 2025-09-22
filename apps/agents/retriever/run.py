@@ -6,14 +6,14 @@ import sys
 import time
 from typing import Dict, List, Optional
 
-from agents.ingestion import config as ingest_config
-from agents.ingestion.fetch.fetch_article import fetch_and_parse
-from agents.ingestion.nlp.person_filter import is_relevant_person_mention
-from agents.ingestion.sources import bing_news, google_news, wiki_profile
-from agents.ingestion.store.csv_sink import write_csv
-from agents.ingestion.store.excel_sink import write_excel_by_person
-from agents.ingestion.store.json_sink import write_json, write_jsonl
-from agents.ingestion.store.sqlite_sink import SQLiteSink
+from agents.retriever import config as ingest_config
+from agents.retriever.fetch.fetch_article import fetch_and_parse
+from agents.retriever.nlp.person_filter import is_relevant_person_mention
+from agents.retriever.sources import bing_news, google_news, wiki_profile
+from agents.retriever.store.csv_sink import write_csv
+from agents.retriever.store.excel_sink import write_excel_by_person
+from agents.retriever.store.json_sink import write_json, write_jsonl
+from agents.retriever.store.sqlite_sink import SQLiteSink
 from dateutil import parser as dtp
 
 __all__ = ["run_ingestion"]
