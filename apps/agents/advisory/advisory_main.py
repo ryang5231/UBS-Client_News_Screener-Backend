@@ -194,7 +194,7 @@ class OpenRouterAdvisoryModel:
 async def process_articles(advisor, news_articles: list = [], file_path: str = None, max_words: int = 200):
     results = []
     articles_by_hnwi = {}
-    if file_path is None and len(news_articles) == 0:
+    if file_path is None or len(news_articles) == 0:
         logger.error("Error: news source not provided (no file path/Azure source)")
         return
     else:
@@ -240,31 +240,27 @@ async def main():
     if not openrouter_api_key:
         logger.error("Please set OPENROUTER_API_KEY in your .env file")
         return
+    
+    endpoint = os.getenv("COSMOS_ENDPOINT")
+    key = os.getenv("COSMOS_KEY")
+    db_name = os.getenv("COSMOSDB_NAME", "fyp-db")
+    container_name = os.getenv("COSMOS_CONTAINER", "articles")
+
+    client = CosmosClient(endpoint, key)
+    database = client.get_database_client(db_name)
+    container = database.get_container_client(container_name)
+
+    # Example query: select all items
+    query = "SELECT * FROM c"
+
+    news_articles = list(container.query_items(
+        query=query,
+        enable_cross_partition_query=True
+    ))
 
     pipeline = OpenRouterAdvisoryModel(openrouter_api_key)
-
-    testing = True
-
-    if testing:
-        advice = await process_articles(advisor=pipeline, file_path="sample_news_summaries.json", max_words=100)
-    else:
-        endpoint = os.getenv("COSMOS_ENDPOINT")
-        key = os.getenv("COSMOS_KEY")
-        db_name = os.getenv("COSMOSDB_NAME", "fyp-db")
-        container_name = os.getenv("COSMOS_CONTAINER", "articles")
-
-        client = CosmosClient(endpoint, key)
-        database = client.get_database_client(db_name)
-        container = database.get_container_client(container_name)
-
-        # Example query: select all items
-        query = "SELECT * FROM c"
-
-        news_articles = list(container.query_items(
-            query=query,
-            enable_cross_partition_query=True
-        )) 
-        advice = await process_articles(advisor=pipeline, news_articles=news_articles, max_words=100)
+    # advice = await process_articles(pipeline, file_path="sample_news_summaries.json", max_words=100)
+    advice = await process_articles(pipeline, news_articles=news_articles, max_words=100)
 
     os.makedirs("results", exist_ok=True)
     with open("results/sentiments_and_advice.json", "w", encoding="utf-8") as f:
