@@ -2,9 +2,17 @@ intents:
   - name: news_lookup
     patterns: ["recent news", "latest", "news about", "what's new"]
     slots: ["entity"]
+    tool: retriever
+    method: retrieve
+
   - name: advisory_query
     patterns: ["interests", "reinvestment", "opportunities"]
     slots: ["entity"]
+    tool: advisory
+    method: query  # <-- check what your advisory_server.py supports
+
   - name: summarize
     patterns: ["summarize", "tl;dr"]
     slots: ["entity"]
+    tool: summarizer
+    method: summarize  # <-- check summarizer_server.py for correct method name

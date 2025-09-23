@@ -1,8 +1,7 @@
 import re
 
 import feedparser
-
-from apps.config_loader import get_google_news_cfg
+from config_loader import get_google_news_cfg
 
 _cfg = get_google_news_cfg()
 
