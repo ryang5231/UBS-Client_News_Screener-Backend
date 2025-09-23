@@ -1,7 +1,7 @@
 # apps/agents/retriever_server.py
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 from agents.retriever import config as ingest_config
 from agents.retriever.run import normalize_people, run_ingestion
@@ -18,7 +18,7 @@ def retrieve(params):
     # print("[DEBUG] retrieve() called with params:", params, file=sys.stderr)
 
     people = normalize_people(params.get("people", ""))
-    source = params.get("source", "google")
+    source = params.get("source", "all")
     limit = params.get("limit", ingest_config.MAX_PER_PERSON)
     debug = params.get("debug", False)
 
@@ -39,7 +39,7 @@ def retrieve(params):
     return {
         "results": results,
         "source": source,
-        "retrieved_at": datetime.utcnow().isoformat() + "Z",
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
     }
 
 

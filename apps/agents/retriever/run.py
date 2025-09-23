@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import sys
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypedDict
 
 from agents.retriever import config as ingest_config
 from agents.retriever.fetch.fetch_article import fetch_and_parse
@@ -22,6 +22,11 @@ __all__ = ["run_ingestion"]
 # ---------------------- Utilities ----------------------
 def sha1(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8")).hexdigest()
+
+
+class IngestionResult(TypedDict):
+    articles: List[Dict[str, Any]]
+    profiles: List[Dict[str, Any]]
 
 
 def normalize_people(s: str) -> List[str]:
@@ -51,13 +56,15 @@ def run_ingestion(
     filter_mode: str = "balanced",
     source: str = "google",
     profile_json: Optional[str] = None,
-) -> List[Dict]:
+) -> IngestionResult:
     """
     Programmatic entry point. Returns a list[dict] of articles with fields:
       person, title, publish_date, url, source, content
     """
     seen = set()
     results: List[Dict] = []
+    # articles: List[Dict] = []
+    profiles: List[Dict] = []
     db = SQLiteSink(sqlite_db) if sqlite_db else None
 
     for person in people:
@@ -69,10 +76,9 @@ def run_ingestion(
         elif source == "bing":
             items = bing_news.query_person_feed(person, limit=per_person_limit)
         elif source == "profile":
-            items = []
             profile = wiki_profile.get_profile(person)
             if profile:
-                results.append({"person": person, **profile})
+                profiles.append({"person": person, **profile})
                 if out_json:
                     write_json(out_json, [profile])
                 if profile_json:
@@ -85,7 +91,7 @@ def run_ingestion(
 
             profile = wiki_profile.get_profile(person)
             if profile:
-                items.append(profile)
+                profiles.append({"person": person, **profile})
                 if profile_json:
                     write_json(profile_json, [profile])
         else:
@@ -205,7 +211,7 @@ def run_ingestion(
     if excel_path:
         write_excel_by_person(excel_path, results)
 
-    return results
+    return {"articles": results, "profiles": profiles}
 
 
 # ---------------------- CLI Wrapper ----------------------

@@ -206,7 +206,7 @@ class Orchestrator:
         # FIX: Map orchestrator params -> retriever params
         params = {
             "people": entity,
-            "source": "google",  # default, or make this configurable later
+            "source": "all",  # default, or make this configurable later
             "limit": limit or 3,
             "debug": True,
         }
@@ -214,7 +214,7 @@ class Orchestrator:
         # print(f"[DEBUG] retriever_search sending params: {params}")
 
         result = self.registry.call("retriever", method, params)
-        # print(f"[DEBUG] retriever_search received: {result}")
+        print(f"[DEBUG] retriever_search received: {result}")
         return result
 
     def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
@@ -490,7 +490,6 @@ class Orchestrator:
                 "session_id": session_id,
             },
         }
-
 
 
 def main():
