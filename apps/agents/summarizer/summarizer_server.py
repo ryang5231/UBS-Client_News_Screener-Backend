@@ -100,8 +100,9 @@ def summarize(params):
             new_docs.append(d)
             continue
 
-        title = d.get("title", "(untitled)")
-        content = d.get("content", "")
+        title = d.get("title") or d.get("person") or "(untitled)"
+        content = d.get("content") or ""
+
         try:
             summary_obj = summarize_article(
                 content, title

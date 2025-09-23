@@ -5,7 +5,7 @@ import re
 import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import yaml
 from dotenv import load_dotenv
@@ -78,7 +78,7 @@ class GraphState:
     intent: str = ""
     entity: str = ""
     since_days: int = 7
-    docs: List[Dict[str, Any]] = field(default_factory=list)
+    docs: Union[Dict[str, Any], List[Dict[str, Any]]] = field(default_factory=dict)
     summary: list[dict[str, Any]] = field(default_factory=list)
     signals: List[Dict[str, Any]] = field(default_factory=list)
     meta: Dict[str, Any] = field(default_factory=dict)
@@ -303,7 +303,22 @@ class Orchestrator:
         max_bullets = self.cfg["defaults"]["max_bullets"]
 
         # 1️⃣ Summarize only unsummarized articles
-        docs_to_summarize = [d for d in state.docs if not d.get("summary")]
+        if isinstance(state.docs, dict):
+            articles = state.docs.get("articles", [])
+        elif isinstance(state.docs, list):
+            articles = state.docs
+        else:
+            articles = []
+        # safely extract only articles
+        docs_to_summarize = [
+            d
+            for d in articles
+            if isinstance(d, dict)
+            and not d.get("summary")
+            and "content" in d
+            and "publish_date" in d
+        ]
+
         # print(f"[DEBUG] Found {len(docs_to_summarize)} docs that need summarizing")
 
         if docs_to_summarize:
@@ -345,7 +360,7 @@ class Orchestrator:
             print("[DEBUG] All documents already summarized. Skipping summarizer.")
 
         # 2️⃣ Include all articles in state.summary
-        state.summary = state.docs.copy()
+        state.summary = articles.copy()
         print(f"[DEBUG] Final state.summary contains {len(state.summary)} docs")
 
         return state
