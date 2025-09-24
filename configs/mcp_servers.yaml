@@ -3,6 +3,7 @@ servers:
     enabled: true
     transport: stdio
     cmd: ["python", "-m", "agents.retriever_server"]
+    cwd: "apps"
     env: {}
     timeout_sec: 40
 

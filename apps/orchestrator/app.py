@@ -203,11 +203,20 @@ class Orchestrator:
         self, entity: str, since_days: int, limit: Optional[int] = None
     ):
         method = self.cfg["tools"]["retriever"]["search"]
-        return self.registry.call(
-            "retriever",
-            method,
-            {"entity": entity, "since_days": since_days},  # no limit param
-        )
+
+        # FIX: Map orchestrator params -> retriever params
+        params = {
+            "people": entity,
+            "source": "google",  # default, or make this configurable later
+            "limit": limit or 3,
+            "debug": True,
+        }
+
+        # print(f"[DEBUG] retriever_search sending params: {params}")
+
+        result = self.registry.call("retriever", method, params)
+        # print(f"[DEBUG] retriever_search received: {result}")
+        return result
 
     def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
         method = self.cfg["tools"]["summarizer"]["summarize"]
@@ -256,43 +265,89 @@ class Orchestrator:
         return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
+        # print(f"[DEBUG] Calling retriever_search with entity='{state.entity}' since_days={state.since_days}")
+
         # Skip retrieval if no entity
         if (
             state.intent not in {"news_lookup", "advisory_query", "summarize"}
             or not state.entity
         ):
+            # print("[DEBUG] Skipping retrieval because intent or entity is missing")
             return state
-        # Call retriever with entity and since_days; limit is ignored
-        state.docs = self.retriever_search(state.entity, state.since_days, limit=None)
+
+        # Call retriever
+        raw_response = self.retriever_search(state.entity, state.since_days, limit=None)
+        # print("[DEBUG] Raw retriever_search response:", raw_response)
+
+        # Extract actual docs list
+        if isinstance(raw_response, dict) and "results" in raw_response:
+            state.docs = raw_response["results"]
+            # print(f"[DEBUG] Extracted {len(state.docs)} docs from retriever")
+        elif isinstance(raw_response, list):
+            state.docs = raw_response
+            # print(f"[DEBUG] Directly received {len(state.docs)} docs from retriever")
+        else:
+            # print("[DEBUG] retriever_search returned NOT A LIST items")
+            state.docs = []
+
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
+        # Debug: entry point
+        # print(f"[DEBUG] _n_summarize called for entity='{state.entity}' with {len(state.docs) if state.docs else 0} docs")
+
+        # Guard clause
         if not state.entity or not state.docs:
+            # print("[DEBUG] Skipping summarization because entity or docs are missing")
             return state
 
         max_bullets = self.cfg["defaults"]["max_bullets"]
 
         # 1️⃣ Summarize only unsummarized articles
         docs_to_summarize = [d for d in state.docs if not d.get("summary")]
+        # print(f"[DEBUG] Found {len(docs_to_summarize)} docs that need summarizing")
+
         if docs_to_summarize:
-            summarized = self.summarizer_summarize(
-                docs_to_summarize, max_bullets=max_bullets
-            )
-            new_summaries = (
-                summarized.get("result", [])
-                if isinstance(summarized, dict)
-                else summarized
-            )
+            try:
+                summarized = self.summarizer_summarize(
+                    docs_to_summarize, max_bullets=max_bullets
+                )
+                # print("[DEBUG] Summarizer raw response:", summarized)
 
-            # Attach summaries back to the original docs
-            for d, s in zip(docs_to_summarize, new_summaries):
-                d["summary"] = s.get("summary", s)  # attach summary dict
+                # Safely extract summaries
+                new_summaries = (
+                    summarized.get("result", [])
+                    if isinstance(summarized, dict)
+                    else summarized
+                )
 
-            # Save only the newly summarized articles
-            self.storage.save_to_container(docs_to_summarize, "articles")
+                # Validate summarizer output
+                if not isinstance(new_summaries, list):
+                    print(
+                        "[ERROR] Summarizer returned unexpected format:",
+                        type(new_summaries),
+                    )
+                    return state
+
+                # Attach summaries back to the original docs
+                for d, s in zip(docs_to_summarize, new_summaries):
+                    summary_text = s.get("summary", s) if isinstance(s, dict) else s
+                    d["summary"] = summary_text
+                    # print(f"[DEBUG] Attached summary to doc '{d.get('title', 'Untitled')}': {summary_text}")
+
+                # Save only the newly summarized articles
+                self.storage.save_to_container(docs_to_summarize, "articles")
+                # print(f"[DEBUG] Saved {len(docs_to_summarize)} summarized docs to Cosmos DB")
+
+            except Exception as e:
+                print("[ERROR] Summarization step failed:", str(e))
+
+        else:
+            print("[DEBUG] All documents already summarized. Skipping summarizer.")
 
         # 2️⃣ Include all articles in state.summary
         state.summary = state.docs.copy()
+        print(f"[DEBUG] Final state.summary contains {len(state.summary)} docs")
 
         return state
 
@@ -324,7 +379,7 @@ class Orchestrator:
                         {
                             "title": a.get("title", "Source"),
                             "url": a.get("url"),
-                            "publishedAt": a.get("published_date"),
+                            "publishedAt": a.get("publish_date"),
                         }
                     )
         elif isinstance(state.summary, dict):

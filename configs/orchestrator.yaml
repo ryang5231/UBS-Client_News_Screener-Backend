@@ -15,7 +15,7 @@ session_store:
 
 tools:
   retriever:
-    search: "search"
+    search: "retrieve"
   summarizer:
     summarize: "summarize"
     model: "deepseek/deepseek-chat-v3.1:free"

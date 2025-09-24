@@ -1,4 +1,4 @@
-# app/ingestion/config.py
+# apps/retriever/config.py
 import os
 
 USER_AGENT = os.getenv(
