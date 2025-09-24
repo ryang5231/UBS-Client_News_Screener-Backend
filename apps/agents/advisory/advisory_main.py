@@ -196,8 +196,11 @@ class OpenRouterAdvisoryModel:
 
 
 async def process_articles(
-    #TODO: Resolve the mypy error here
-    advisor, news_articles: list = [], file_path: str = None, max_words: int = 200
+    # TODO: Resolve the mypy error here
+    advisor,
+    news_articles: list = [],
+    file_path: str = None,
+    max_words: int = 200,
 ):
     results = []
     articles_by_hnwi = {}

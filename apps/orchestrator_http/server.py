@@ -1,6 +1,4 @@
-# Import our path utilities
 from fastapi import FastAPI
-from orchestrator.app import Orchestrator, load_yaml
 from pydantic import BaseModel
 
 from apps.common.paths import (
@@ -10,8 +8,9 @@ from apps.common.paths import (
     get_config_path,
 )
 
-# Ensure apps directory is in Python path
 ensure_apps_in_path()
+
+from orchestrator.app import Orchestrator, load_yaml  # noqa: E402
 
 app = FastAPI(title="Juskiwi Orchestrator")
 
