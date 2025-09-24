@@ -4,19 +4,14 @@ import sys
 from datetime import datetime, timezone
 
 from agents.retriever import config as ingest_config
+from agents.retriever.fetch.fetch_financials import fetch_financials
 from agents.retriever.run import normalize_people, run_ingestion
 
-# ROOT = Path(__file__).resolve().parents[2]  # Go up two levels
-# if str(ROOT) not in sys.path:
-#     sys.path.insert(0, str(ROOT))
 
-
-def retrieve(params):
+def retrieve_news(params):
     """
     Retrieve raw news articles or HNWI profiles for given people.
     """
-    # print("[DEBUG] retrieve() called with params:", params, file=sys.stderr)
-
     people = normalize_people(params.get("people", ""))
     source = params.get("source", "all")
     limit = params.get("limit", ingest_config.MAX_PER_PERSON)
@@ -31,9 +26,7 @@ def retrieve(params):
             debug=debug,
             no_filter=params.get("no_filter", False),
         )
-        # print("[DEBUG] run_ingestion results:", results, file=sys.stderr)
     except Exception as e:
-        # print("[DEBUG] retrieval failed:", str(e), file=sys.stderr)
         return {"error": f"retrieval failed: {e}"}
 
     return {
@@ -43,8 +36,30 @@ def retrieve(params):
     }
 
 
+def fetch_financials_cmd(params):
+    """
+    Fetch financial data for a given stock symbol.
+    Example params: { "symbol": "AAPL" }
+    """
+    symbol = params.get("symbol")
+    if not symbol:
+        return {"error": "Missing required parameter: symbol"}
+
+    try:
+        data = fetch_financials(symbol)  # call your Alpha Vantage logic
+    except Exception as e:
+        return {"error": f"financial fetch failed: {str(e)}"}
+
+    return {
+        "symbol": symbol,
+        "data": data,
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 DISPATCH = {
-    "retrieve": retrieve,
+    "retrieve_news": retrieve_news,
+    "fetch_financials": fetch_financials_cmd,
 }
 
 

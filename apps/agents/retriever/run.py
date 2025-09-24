@@ -10,13 +10,31 @@ from agents.retriever import config as ingest_config
 from agents.retriever.fetch.fetch_article import fetch_and_parse
 from agents.retriever.nlp.person_filter import is_relevant_person_mention
 from agents.retriever.sources import bing_news, google_news, wiki_profile
-from agents.retriever.store.csv_sink import write_csv
-from agents.retriever.store.excel_sink import write_excel_by_person
-from agents.retriever.store.json_sink import write_json, write_jsonl
-from agents.retriever.store.sqlite_sink import SQLiteSink
+
+# from agents.retriever.store.csv_sink import write_csv
+# from agents.retriever.store.excel_sink import write_excel_by_person
+# from agents.retriever.store.json_sink import write_json, write_jsonl
+# from agents.retriever.store.sqlite_sink import SQLiteSink
 from dateutil import parser as dtp
 
 __all__ = ["run_ingestion"]
+
+# def test_financials_to_file():
+#     """Fetch financial data and save it as a JSON file for inspection."""
+#     symbol = "AAPL"  # Example: Apple
+#     try:
+#         # Fetch the data
+#         data = fetch_financials(symbol)
+
+#         # Save the raw JSON to a file
+#         output_path = "financials_output.json"
+#         with open(output_path, "w") as f:
+#             json.dump(data, f, indent=2)
+
+#         print(f"Financial data saved to {output_path}")
+
+#     except Exception as e:
+#         print(f"Error fetching financials: {e}")
 
 
 # ---------------------- Utilities ----------------------
@@ -65,7 +83,7 @@ def run_ingestion(
     results: List[Dict] = []
     # articles: List[Dict] = []
     profiles: List[Dict] = []
-    db = SQLiteSink(sqlite_db) if sqlite_db else None
+    # db = SQLiteSink(sqlite_db) if sqlite_db else None
 
     for person in people:
         kept, dropped = 0, 0
@@ -79,10 +97,10 @@ def run_ingestion(
             profile = wiki_profile.get_profile(person)
             if profile:
                 profiles.append({"person": person, **profile})
-                if out_json:
-                    write_json(out_json, [profile])
-                if profile_json:
-                    write_json(profile_json, [profile])
+                # if out_json:
+                #     write_json(out_json, [profile])
+                # if profile_json:
+                #     write_json(profile_json, [profile])
             continue
         elif source == "all":
             g_items = google_news.query_person_feed(person, limit=per_person_limit)
@@ -92,8 +110,8 @@ def run_ingestion(
             profile = wiki_profile.get_profile(person)
             if profile:
                 profiles.append({"person": person, **profile})
-                if profile_json:
-                    write_json(profile_json, [profile])
+                # if profile_json:
+                #     write_json(profile_json, [profile])
         else:
             raise ValueError(f"Unsupported source: {source}")
 
@@ -186,8 +204,8 @@ def run_ingestion(
             results.append(rec)
             kept += 1
 
-            if db:
-                db.upsert(rec)
+            # if db:
+            #     db.upsert(rec)
 
             if debug:
                 print(f"[DEBUG] ({person}) ✅ kept: {title[:100]}", file=sys.stderr)
@@ -202,14 +220,14 @@ def run_ingestion(
     results.sort(key=_sort_key_publish_date, reverse=True)
 
     # ---- Output sinks ----
-    if out_csv:
-        write_csv(out_csv, results)
-    if out_json:
-        write_json(out_json, results)
-    if out_jsonl:
-        write_jsonl(out_jsonl, results)
-    if excel_path:
-        write_excel_by_person(excel_path, results)
+    # if out_csv:
+    #     write_csv(out_csv, results)
+    # if out_json:
+    #     write_json(out_json, results)
+    # if out_jsonl:
+    #     write_jsonl(out_jsonl, results)
+    # if excel_path:
+    #     write_excel_by_person(excel_path, results)
 
     return {"articles": results, "profiles": profiles}
 
@@ -222,29 +240,29 @@ def main():
     )
     ap.add_argument("--limit", type=int, default=ingest_config.MAX_PER_PERSON)
     ap.add_argument("--delay", type=float, default=ingest_config.DEFAULT_DELAY_S)
-    ap.add_argument("--out", type=str, default=None, help="CSV file path")
-    ap.add_argument(
-        "--json",
-        dest="json_path",
-        type=str,
-        default=None,
-        help="JSON file path (array)",
-    )
-    ap.add_argument(
-        "--jsonl",
-        dest="jsonl_path",
-        type=str,
-        default=None,
-        help="JSONL file path (one object per line)",
-    )
-    ap.add_argument("--sqlite", type=str, default=None, help="SQLite DB path")
-    ap.add_argument(
-        "--excel",
-        dest="excel_path",
-        type=str,
-        default=None,
-        help="Excel .xlsx path (one sheet per person)",
-    )
+    # ap.add_argument("--out", type=str, default=None, help="CSV file path")
+    # ap.add_argument(
+    #     "--json",
+    #     dest="json_path",
+    #     type=str,
+    #     default=None,
+    #     help="JSON file path (array)",
+    # )
+    # ap.add_argument(
+    #     "--jsonl",
+    #     dest="jsonl_path",
+    #     type=str,
+    #     default=None,
+    #     help="JSONL file path (one object per line)",
+    # )
+    # ap.add_argument("--sqlite", type=str, default=None, help="SQLite DB path")
+    # ap.add_argument(
+    #     "--excel",
+    #     dest="excel_path",
+    #     type=str,
+    #     default=None,
+    #     help="Excel .xlsx path (one sheet per person)",
+    # )
     ap.add_argument("--no-filter", action="store_true", help="Disable relevance filter")
     ap.add_argument("--debug", action="store_true", help="Debug logging")
     ap.add_argument(
@@ -286,4 +304,5 @@ def main():
 
 
 if __name__ == "__main__":
+    # test_financials_to_file()
     main()

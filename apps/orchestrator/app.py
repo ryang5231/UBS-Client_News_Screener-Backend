@@ -25,14 +25,14 @@ def load_yaml(path: str | Path) -> dict:
 
 INTENT_SYSTEM = """You are the intent router for an advisor chatbot.
 Return VALID JSON ONLY:
-{"intent":"news_lookup|advisory_query|summarize|smalltalk|admin",
- "slots":{"entity":"<string or empty>","time_window":{"since_days":7}},
+{"intent":"news_lookup|financial_lookup|advisory_query|summarize|smalltalk|admin",
+ "slots":{"entity":"<string or empty>", "symbol":"<string or empty>", "time_window":{"since_days":7}},
  "needs_clarification": false}
 Rules:
 - "recent news about X" => news_lookup (entity=X).
+- "financials for SYMBOL" => financial_lookup (symbol=SYMBOL).
+- "EBITDA/cash flow for SYMBOL" => financial_lookup (symbol=SYMBOL).
 - "interests/opportunities/reinvestment" => advisory_query.
-- "summarize ..." => summarize.
-- If entity missing, entity="" and needs_clarification=true.
 - Default since_days=7 unless specified.
 """
 
@@ -43,6 +43,18 @@ def llm_route(llm, user_text: str) -> dict:
 
 def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
     text = user_text.lower()
+
+    # NEW: Detect financial intent
+    if "financials for" in text or "ebitda" in text or "cash flow" in text:
+        m = re.search(r"for ([A-Za-z0-9 .,'-]+)", user_text, re.IGNORECASE)
+        symbol = m.group(1).strip().upper() if m else ""
+        return {
+            "intent": "financial_lookup",
+            "slots": {"symbol": symbol, "entity": "", "time_window": {"since_days": 7}},
+            "needs_clarification": symbol == "",
+        }
+
+    # Existing news flow
     for intent in routes_cfg.get("intents", []):
         if any(p in text for p in intent.get("patterns", [])):
             m = re.search(r"about ([A-Za-z0-9 .,'-]+)\??", user_text, re.IGNORECASE)
@@ -52,6 +64,7 @@ def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
                 "slots": {"entity": entity, "time_window": {"since_days": 7}},
                 "needs_clarification": entity == "",
             }
+
     return {
         "intent": "smalltalk",
         "slots": {"entity": "", "time_window": {"since_days": 7}},
@@ -77,6 +90,7 @@ class GraphState:
     text: str
     intent: str = ""
     entity: str = ""
+    symbol: str = ""
     since_days: int = 7
     docs: Union[Dict[str, Any], List[Dict[str, Any]]] = field(default_factory=dict)
     summary: list[dict[str, Any]] = field(default_factory=list)
@@ -201,7 +215,8 @@ class Orchestrator:
     def retriever_search(
         self, entity: str, since_days: int, limit: Optional[int] = None
     ):
-        method = self.cfg["tools"]["retriever"]["search"]
+        method = self.cfg["tools"]["retriever"]["news_search"]
+        print(self.cfg["tools"]["retriever"])
 
         # FIX: Map orchestrator params -> retriever params
         params = {
@@ -216,6 +231,40 @@ class Orchestrator:
         result = self.registry.call("retriever", method, params)
         print(f"[DEBUG] retriever_search received: {result}")
         return result
+
+    def retriever_financials(self, symbol: str):
+        """
+        Call retriever to fetch financial data like EBITDA, cash flow, etc.
+        This sends the request to the retriever MCP server and returns structured JSON.
+        """
+        # Validate symbol
+        if not symbol or not symbol.strip():
+            raise ValueError("Stock symbol cannot be empty.")
+
+        # Dynamically load method name from config (or fallback)
+        method = self.cfg["tools"]["retriever"]["financial_search"]
+
+        params = {"symbol": symbol.upper().strip()}
+
+        try:
+            result = self.registry.call("retriever", method, params)
+            print(f"[DEBUG] retriever_financials received: {result}")
+
+            # Validate response structure
+            if not isinstance(result, dict):
+                raise RuntimeError(
+                    f"Unexpected response type from retriever: {type(result)}"
+                )
+            if "results" not in result:
+                raise RuntimeError(
+                    f"Retriever did not return expected 'results' key: {result}"
+                )
+
+            return result
+
+        except Exception as e:
+            print(f"[ERROR] retriever_financials failed: {e}")
+            return {"error": str(e), "symbol": symbol.upper()}
 
     def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
         method = self.cfg["tools"]["summarizer"]["summarize"]
@@ -238,9 +287,22 @@ class Orchestrator:
         if not routed:
             routed = route_intent_regex(state.text, self.routes_cfg)
 
+        print(f"[DEBUG] Routed intent: {routed}")  # DEBUG
+
         state.intent = routed.get("intent", "smalltalk")
         slots = routed.get("slots", {})
+
+        # Entity (news flow)
         state.entity = (slots.get("entity") or "").strip()
+
+        # Financial symbol
+        if state.intent == "financial_lookup":
+            # If no slot extraction, fallback: use last word in query
+            state.symbol = (
+                slots.get("symbol", "").strip() or state.text.split()[-1].upper()
+            )
+            print(f"[DEBUG] Detected symbol: {state.symbol}")
+
         state.since_days = int(
             slots.get("time_window", {}).get(
                 "since_days", self.cfg["defaults"]["time_window_days"]
@@ -248,10 +310,12 @@ class Orchestrator:
         )
         state.meta["needs_clarification"] = routed.get("needs_clarification", False)
 
+        # Memory fallback
         mem_entity = self._session_mem.get("entity")
         if not state.entity and mem_entity:
             state.entity = mem_entity
             state.meta["used_memory_entity"] = True
+
         return state
 
     def _n_clarify_entity(self, state: GraphState) -> GraphState:
@@ -264,30 +328,30 @@ class Orchestrator:
         return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
-        # print(f"[DEBUG] Calling retriever_search with entity='{state.entity}' since_days={state.since_days}")
-
-        # Skip retrieval if no entity
-        if (
-            state.intent not in {"news_lookup", "advisory_query", "summarize"}
-            or not state.entity
-        ):
-            # print("[DEBUG] Skipping retrieval because intent or entity is missing")
+        if not state.intent or not (state.entity or state.symbol):
             return state
 
-        # Call retriever
-        raw_response = self.retriever_search(state.entity, state.since_days, limit=None)
-        # print("[DEBUG] Raw retriever_search response:", raw_response)
+        # --- NEW: Financial data flow
+        if state.intent == "financial_lookup":
+            raw_response = self.retriever_financials(state.symbol)
+            if isinstance(raw_response, dict):
+                state.docs = [raw_response]  # wrap single JSON into list
+            else:
+                state.docs = []
+            return state
 
-        # Extract actual docs list
-        if isinstance(raw_response, dict) and "results" in raw_response:
-            state.docs = raw_response["results"]
-            # print(f"[DEBUG] Extracted {len(state.docs)} docs from retriever")
-        elif isinstance(raw_response, list):
-            state.docs = raw_response
-            # print(f"[DEBUG] Directly received {len(state.docs)} docs from retriever")
-        else:
-            # print("[DEBUG] retriever_search returned NOT A LIST items")
-            state.docs = []
+        # --- Existing news/advisory flow
+        if state.intent in {"news_lookup", "advisory_query", "summarize"}:
+            raw_response = self.retriever_search(
+                state.entity, state.since_days, limit=None
+            )
+            if isinstance(raw_response, dict) and "results" in raw_response:
+                state.docs = raw_response["results"]
+            elif isinstance(raw_response, list):
+                state.docs = raw_response
+            else:
+                state.docs = []
+            return state
 
         return state
 
