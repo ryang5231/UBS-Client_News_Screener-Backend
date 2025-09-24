@@ -1,19 +1,34 @@
-from pathlib import Path
-
+# Import our path utilities
 from fastapi import FastAPI
+from orchestrator.app import Orchestrator, load_yaml
 from pydantic import BaseModel
 
-from apps.orchestrator.app import Orchestrator, load_yaml
+from apps.common.paths import (
+    CONFIG_DIR,
+    PROJECT_ROOT,
+    ensure_apps_in_path,
+    get_config_path,
+)
+
+# Ensure apps directory is in Python path
+ensure_apps_in_path()
 
 app = FastAPI(title="Juskiwi Orchestrator")
 
-CFG = Path.cwd() / "configs"
+print(f"[INFO] Project root: {PROJECT_ROOT}")
+print(f"[INFO] Config directory: {CONFIG_DIR}")
+
+# Verify configs exist
+if not CONFIG_DIR.exists():
+    raise FileNotFoundError(
+        f"Config directory not found at {CONFIG_DIR}. Please check your setup."
+    )
 
 # Singletons (load YAML + start MCP servers once)
-_mcp = load_yaml(CFG / "mcp_servers.yaml")
-_orch = load_yaml(CFG / "orchestrator.yaml")
-_routes = load_yaml(CFG / "routes.yaml")
-_llm = load_yaml(CFG / "llm.yaml")
+_mcp = load_yaml(get_config_path("mcp_servers.yaml"))
+_orch = load_yaml(get_config_path("orchestrator.yaml"))
+_routes = load_yaml(get_config_path("routes.yaml"))
+_llm = load_yaml(get_config_path("llm.yaml"))
 orch = Orchestrator(_mcp, _orch, _routes, _llm)
 orch.start()
 
