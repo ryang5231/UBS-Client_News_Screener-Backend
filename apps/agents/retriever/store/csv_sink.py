@@ -1,13 +1,19 @@
 import csv
 import os
 from typing import Dict, List
+import logging
 
 FIELDS = ["person", "title", "publish_date", "url", "source", "content", "comments"]
 
+# -------------------------
+# Logging
+# -------------------------
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 def write_csv(path: str, rows: List[Dict]) -> None:
     if not rows:
-        print("No rows to write")
+        logger.warning("[Retriver-CSV-Sink] %s : No rows to write", path)
         return
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
@@ -15,4 +21,4 @@ def write_csv(path: str, rows: List[Dict]) -> None:
         w.writeheader()
         for r in rows:
             w.writerow(r)
-    print(f"Wrote {len(rows)} rows -> {path}")
+    logger.info("[Retriver-CSV-Sink] Wrote {%d} rows -> %s", len(rows), path)

@@ -2,20 +2,24 @@
 import json
 import sys
 from datetime import datetime
-
+import logging
 from agents.retriever import config as ingest_config
-from agents.retriever.run import normalize_people, run_ingestion
+from agents.retriever.run import normalize_people, run_retriever
 
-# ROOT = Path(__file__).resolve().parents[2]  # Go up two levels
-# if str(ROOT) not in sys.path:
-#     sys.path.insert(0, str(ROOT))
+# -------------------------
+# Logging
+# -------------------------
+# Change to level=logging.DEBUG to see debug statements
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
 
 
 def retrieve(params):
     """
     Retrieve raw news articles or HNWI profiles for given people.
     """
-    # print("[DEBUG] retrieve() called with params:", params, file=sys.stderr)
+    logger.debug("[Retriever] retrieve() called with params:%s", params)
 
     people = normalize_people(params.get("people", ""))
     source = params.get("source", "google")
@@ -23,7 +27,7 @@ def retrieve(params):
     debug = params.get("debug", False)
 
     try:
-        results = run_ingestion(
+        results = run_retriever(
             people=people,
             per_person_limit=limit,
             delay_s=ingest_config.DEFAULT_DELAY_S,
@@ -31,9 +35,9 @@ def retrieve(params):
             debug=debug,
             no_filter=params.get("no_filter", False),
         )
-        # print("[DEBUG] run_ingestion results:", results, file=sys.stderr)
+        logger.debug("[Retriever] run_retriever results:%s", results)
     except Exception as e:
-        # print("[DEBUG] retrieval failed:", str(e), file=sys.stderr)
+        logger.debug("[Retriever] retrieve() failed:%s", e, exc_info=True)
         return {"error": f"retrieval failed: {e}"}
 
     return {
@@ -49,11 +53,11 @@ DISPATCH = {
 
 
 def main():
-    # print("[DEBUG] retriever_server started!", file=sys.stderr)
+    logger.debug("[Retriever] retriever_server started!")
     for line in sys.stdin:
         if not line.strip():
             continue
-        # print("[DEBUG] retriever received line:", line, file=sys.stderr)
+        logger.debug("[Retriever] retriever received line:%s", line)
         try:
             msg = json.loads(line)
             fn = DISPATCH.get(msg.get("method"))

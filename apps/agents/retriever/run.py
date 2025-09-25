@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import sys
 import time
+import logging
 from typing import Dict, List, Optional
 
 from agents.retriever import config as ingest_config
@@ -16,10 +16,19 @@ from agents.retriever.store.json_sink import write_json, write_jsonl
 from agents.retriever.store.sqlite_sink import SQLiteSink
 from dateutil import parser as dtp
 
-__all__ = ["run_ingestion"]
+__all__ = ["run_retriever"]
+
+# -------------------------
+# Logging
+# -------------------------
+logger = logging.getLogger(__name__)
+# run_retriever param: debug=True, controls debug mode
+logging.basicConfig(level=logging.INFO)
 
 
-# ---------------------- Utilities ----------------------
+# -------------------------
+# Utilities
+# -------------------------
 def sha1(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8")).hexdigest()
 
@@ -36,8 +45,10 @@ def _sort_key_publish_date(rec: Dict):
         return dtp.parse("1900-01-01T00:00:00Z")
 
 
-# ---------------------- Main Ingestion ----------------------
-def run_ingestion(
+# -------------------------
+# Main Ingestion
+# -------------------------
+def run_retriever(
     people: List[str],
     per_person_limit: int = ingest_config.MAX_PER_PERSON,
     delay_s: float = ingest_config.DEFAULT_DELAY_S,
@@ -56,6 +67,7 @@ def run_ingestion(
     Programmatic entry point. Returns a list[dict] of articles with fields:
       person, title, publish_date, url, source, content
     """
+    logger.setLevel(logging.DEBUG if debug else logging.INFO)
     seen = set()
     results: List[Dict] = []
     db = SQLiteSink(sqlite_db) if sqlite_db else None
@@ -91,8 +103,7 @@ def run_ingestion(
         else:
             raise ValueError(f"Unsupported source: {source}")
 
-        if debug:
-            print(f"[DEBUG] RSS items for {person}: {len(items)}", file=sys.stderr)
+        logger.debug("[Retriever] RSS items for %s: %d", person, len(items))
 
         # ---- Process Each Item ----
         for idx, item in enumerate(items, 1):
@@ -100,10 +111,7 @@ def run_ingestion(
             url = item.get("link") or item.get("id")
             if not url:
                 dropped += 1
-                if debug:
-                    print(
-                        f"[DEBUG] ({person}) item#{idx}: missing URL", file=sys.stderr
-                    )
+                logger.debug("[Retriever] (%s) item#%d: missing URL", person, idx)
                 continue
 
             # Resolve Bing redirect
@@ -113,11 +121,7 @@ def run_ingestion(
                 qs = parse_qs(urlparse(url).query)
                 real = qs.get("url", [None])[0]
                 if real:
-                    if debug:
-                        print(
-                            f"[DEBUG] ({person}) resolved Bing redirect -> {real}",
-                            file=sys.stderr,
-                        )
+                    logger.debug("[Retriever] (%s) resolved Bing redirect -> %s", person, real)
                     url = real
 
             # Fetch and parse article
@@ -128,11 +132,7 @@ def run_ingestion(
             )
             if not art or not art.get("content"):
                 dropped += 1
-                if debug:
-                    print(
-                        f"[DEBUG] ({person}) item#{idx}: fetch/parse failed -> {url}",
-                        file=sys.stderr,
-                    )
+                logger.debug("[Retriever] (%s) item#%d: fetch/parse failed -> %s", person, idx, url)
                 time.sleep(delay_s)
                 continue
 
@@ -151,10 +151,7 @@ def run_ingestion(
             )
             if not passes:
                 dropped += 1
-                if debug:
-                    print(
-                        f"[DEBUG] ({person}) filtered: {title[:100]}", file=sys.stderr
-                    )
+                logger.debug("[Retriever] (%s) filtered: %s", person, (title or "")[:100])
                 time.sleep(delay_s)
                 continue
 
@@ -162,8 +159,7 @@ def run_ingestion(
             key = sha1(f"{person}|{url}")
             if key in seen:
                 dropped += 1
-                if debug:
-                    print(f"[DEBUG] ({person}) dup -> {url}", file=sys.stderr)
+                logger.debug("[Retriever] (%s) dup -> %s", person, url)
                 time.sleep(delay_s)
                 continue
             seen.add(key)
@@ -183,14 +179,10 @@ def run_ingestion(
             if db:
                 db.upsert(rec)
 
-            if debug:
-                print(f"[DEBUG] ({person}) ✅ kept: {title[:100]}", file=sys.stderr)
+            logger.debug("[Retriever] (%s) ✅ kept: %s", person, (title or "")[:100])
             time.sleep(delay_s)
 
-        if debug:
-            print(
-                f"[SUMMARY] {person}: {kept} kept, {dropped} dropped", file=sys.stderr
-            )
+        logger.debug("[Retriever] - SUMMARY %s: %d kept, %d dropped", person, kept, dropped)
 
     # ---- Sort by date ----
     results.sort(key=_sort_key_publish_date, reverse=True)
@@ -208,9 +200,11 @@ def run_ingestion(
     return results
 
 
-# ---------------------- CLI Wrapper ----------------------
+# -------------------------
+#  CLI Wrapper 
+# -------------------------
 def main():
-    ap = argparse.ArgumentParser(description="HNWI News Ingestion Pipeline")
+    ap = argparse.ArgumentParser(description="HNWI News Retriever Pipeline")
     ap.add_argument(
         "--people", required=True, type=str, help="Comma-separated list of names"
     )
@@ -262,7 +256,7 @@ def main():
 
     args = ap.parse_args()
 
-    run_ingestion(
+    run_retriever(
         people=normalize_people(args.people),
         per_person_limit=args.limit,
         delay_s=args.delay,

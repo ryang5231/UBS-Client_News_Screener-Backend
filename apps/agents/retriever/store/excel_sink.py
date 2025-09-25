@@ -1,9 +1,15 @@
 import os
 from typing import Dict, List
-
+import logging
 import pandas as pd
 
 FIELDS = ["person", "title", "publish_date", "url", "source", "content", "comments"]
+
+# -------------------------
+# Logging
+# -------------------------
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 def _sheet_name(s: str) -> str:
@@ -14,7 +20,7 @@ def _sheet_name(s: str) -> str:
 
 def write_excel_by_person(path: str, rows: List[Dict]) -> None:
     if not rows:
-        print("No rows to write")
+        logger.warning("[Retriver-Excel-Sink] No rows to write - %s", path)
         return
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     df = pd.DataFrame(rows, columns=FIELDS)
@@ -22,4 +28,4 @@ def write_excel_by_person(path: str, rows: List[Dict]) -> None:
         for person, sub in df.groupby("person"):
             sub.sort_values("publish_date", ascending=False, inplace=True)
             sub.to_excel(writer, sheet_name=_sheet_name(person), index=False)
-    print(f"Wrote Excel with {df['person'].nunique()} sheets -> {path}")
+    logger.info("[Retriver-Excel-Sink] Wrote Excel with %d sheets -> %s", df['person'].nunique(), path)
