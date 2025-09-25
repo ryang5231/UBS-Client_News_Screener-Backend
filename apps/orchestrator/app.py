@@ -6,16 +6,26 @@ import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import logging
 
 import yaml
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
-from orchestrator.llm import LLMError, build_llm
-from orchestrator.mcp_client import MCPRegistry, MCPToolError
-from orchestrator.mcp_storage import StorageMCP
-from orchestrator.session_store import SessionStore, build_store
+
+from apps.orchestrator.llm import LLMError, build_llm
+from apps.orchestrator.mcp_client import MCPRegistry, MCPToolError
+from apps.orchestrator.mcp_storage import StorageMCP
+from apps.orchestrator.session_store import SessionStore, build_store
 
 load_dotenv()
+
+# -------------------------
+# Logging
+# -------------------------
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 
 
 def load_yaml(path: str | Path) -> dict:
@@ -161,14 +171,14 @@ class Orchestrator:
         self.routes_cfg = routes_cfg
 
         # --- Cosmos DB setup ---
-        cosmos_url = os.getenv("COSMOS_ENDPOINT")
-        cosmos_key = os.getenv("COSMOS_KEY")
-        cosmos_db_name = os.getenv("COSMOSDB_NAME")
+        cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
+        cosmos_key = os.getenv("COSMOS_KEY", "")
+        cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         # container name
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
-        # MCP registry
-        app_cwd = os.getenv("APP_CWD")
+        # MCP registry - use dynamic path resolution
+        app_cwd = self._resolve_apps_cwd()
         self.registry = MCPRegistry()
         for name, s in mcp_cfg.get("servers", {}).items():
             if not s.get("enabled", True):
@@ -183,7 +193,8 @@ class Orchestrator:
             try:
                 self.llm = build_llm(llm_cfg)
             except Exception as e:
-                print(f"[router] LLM unavailable: {e} (fallback to regex)")
+                logger.warning("[Orch-Router] LLM unavailable: %s (fallback to regex)",
+                             e, exc_info=True)
 
         # Session store (memory default; Redis if configured)
         ss_cfg = self.cfg.get("session_store") or {}
@@ -196,6 +207,43 @@ class Orchestrator:
 
         # Build graph
         self.app = self._build_graph()
+
+    def _resolve_apps_cwd(self) -> str:
+        """
+        Dynamically resolve the apps directory path for MCP servers.
+        Works in both development and Docker container environments.
+        """
+        # Method 1: Check environment variable first (Docker override)
+        app_cwd = os.getenv("APP_CWD")
+        if app_cwd and Path(app_cwd).exists():
+            return app_cwd
+
+        # Method 2: Use dynamic path resolution
+        # Check if PROJECT_ROOT is set (Docker environment)
+        if "PROJECT_ROOT" in os.environ:
+            apps_path = Path(os.environ["PROJECT_ROOT"]) / "apps"
+            if apps_path.exists():
+                return str(apps_path)
+
+        # Method 3: Find project root and construct apps path
+        current = Path(__file__).resolve()
+        for parent in [current.parent] + list(current.parents):
+            apps_path = parent / "apps"
+            if apps_path.exists() and (parent / "configs").exists():
+                return str(apps_path)
+
+        # Method 4: Docker fallback
+        docker_apps = Path("/app/apps")
+        if docker_apps.exists():
+            return str(docker_apps)
+
+        # Method 5: Current working directory
+        cwd_apps = Path.cwd() / "apps"
+        if cwd_apps.exists():
+            return str(cwd_apps)
+
+        # Last resort: return relative path
+        return "apps"
 
     # MCP wrappers
     def retriever_search(
@@ -211,10 +259,10 @@ class Orchestrator:
             "debug": True,
         }
 
-        # print(f"[DEBUG] retriever_search sending params: {params}")
+        logger.debug("[Orch] retriever_search sending params: %s", params)
 
         result = self.registry.call("retriever", method, params)
-        # print(f"[DEBUG] retriever_search received: {result}")
+        logger.debug("[Orch] retriever_search received: %s", result)
         return result
 
     def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
@@ -234,7 +282,7 @@ class Orchestrator:
             try:
                 routed = llm_route(self.llm, state.text)
             except LLMError as e:
-                print(f"[route llm] {e}")
+                logger.error("[Orch-route] %s", e,exc_info=True)
         if not routed:
             routed = route_intent_regex(state.text, self.routes_cfg)
 
@@ -264,54 +312,57 @@ class Orchestrator:
         return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
-        # print(f"[DEBUG] Calling retriever_search with entity='{state.entity}' since_days={state.since_days}")
+        logger.debug("[Orch-retr.] Calling retriever_search with entity='%s' since_days=%d",
+                      state.entity, state.since_days)
 
         # Skip retrieval if no entity
         if (
             state.intent not in {"news_lookup", "advisory_query", "summarize"}
             or not state.entity
         ):
-            # print("[DEBUG] Skipping retrieval because intent or entity is missing")
+            logger.debug("[Orch-retr.] Skipping retrieval because intent or entity is missing")
             return state
 
         # Call retriever
         raw_response = self.retriever_search(state.entity, state.since_days, limit=None)
-        # print("[DEBUG] Raw retriever_search response:", raw_response)
+        logger.debug("[Orch-retr.] Raw retriever_search response:%s", raw_response)
 
         # Extract actual docs list
         if isinstance(raw_response, dict) and "results" in raw_response:
             state.docs = raw_response["results"]
-            # print(f"[DEBUG] Extracted {len(state.docs)} docs from retriever")
+            logger.debug("[Orch-retr.] Extracted %d docs from retriever", len(state.docs))
         elif isinstance(raw_response, list):
             state.docs = raw_response
-            # print(f"[DEBUG] Directly received {len(state.docs)} docs from retriever")
+            logger.debug("[Orch-retr.] Directly received %d docs from retriever", len(state.docs))
         else:
-            # print("[DEBUG] retriever_search returned NOT A LIST items")
+            logger.debug("[Orch-retr.] retriever_search returned NOT A LIST items")
             state.docs = []
 
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
         # Debug: entry point
-        # print(f"[DEBUG] _n_summarize called for entity='{state.entity}' with {len(state.docs) if state.docs else 0} docs")
+        logger.debug("[Orch-summ.] called for entity='%s' with %d docs", 
+                    state.entity, len(state.docs) if state.docs else 0)
 
         # Guard clause
         if not state.entity or not state.docs:
-            # print("[DEBUG] Skipping summarization because entity or docs are missing")
+            logger.debug("[Orch-summ.] Skipped: entity or docs are missing")
             return state
 
         max_bullets = self.cfg["defaults"]["max_bullets"]
 
         # 1️⃣ Summarize only unsummarized articles
         docs_to_summarize = [d for d in state.docs if not d.get("summary")]
-        # print(f"[DEBUG] Found {len(docs_to_summarize)} docs that need summarizing")
+        logger.debug("[Orch-summ.] Found %d docs that need summarizing",
+                      len(docs_to_summarize))
 
         if docs_to_summarize:
             try:
                 summarized = self.summarizer_summarize(
                     docs_to_summarize, max_bullets=max_bullets
                 )
-                # print("[DEBUG] Summarizer raw response:", summarized)
+                logger.debug("[Orch-summ.] Summarizer raw response:%s", summarized)
 
                 # Safely extract summaries
                 new_summaries = (
@@ -322,9 +373,8 @@ class Orchestrator:
 
                 # Validate summarizer output
                 if not isinstance(new_summaries, list):
-                    print(
-                        "[ERROR] Summarizer returned unexpected format:",
-                        type(new_summaries),
+                    logger.error("[Orch-summ.] Summarizer returned unexpected format:%s",
+                        type(new_summaries)
                     )
                     return state
 
@@ -332,30 +382,35 @@ class Orchestrator:
                 for d, s in zip(docs_to_summarize, new_summaries):
                     summary_text = s.get("summary", s) if isinstance(s, dict) else s
                     d["summary"] = summary_text
-                    # print(f"[DEBUG] Attached summary to doc '{d.get('title', 'Untitled')}': {summary_text}")
+                    logger.debug("[Orch-summ.] Attached summary to doc '%s': %s",
+                                  d.get('title', 'Untitled'), summary_text)
 
                 # Save only the newly summarized articles
                 self.storage.save_to_container(docs_to_summarize, "articles")
-                # print(f"[DEBUG] Saved {len(docs_to_summarize)} summarized docs to Cosmos DB")
+                logger.debug("[Orch-summ.] Saved %d summarized docs to Cosmos DB",
+                             len(docs_to_summarize))
 
             except Exception as e:
-                print("[ERROR] Summarization step failed:", str(e))
+                logger.error("[Orch-summ.] Summarization step failed:%s", str(e))
 
         else:
-            print("[DEBUG] All documents already summarized. Skipping summarizer.")
+            logger.info("[Orch-summ.] All documents already summarized. Skipping...")
 
         # 2️⃣ Include all articles in state.summary
         state.summary = state.docs.copy()
-        print(f"[DEBUG] Final state.summary contains {len(state.summary)} docs")
+        logger.debug("[Orch-summ.] Final state.summary contains %d docs", len(state.summary))
 
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
+        logger.debug("[Orch-advi] Advisory called")
         if not state.entity or not state.summary:
+            logger.debug("[Orch-advi] No entity or summary found, returning...")
             return state
         try:
             state.signals = self.advisory_extract(state.summary)
         except MCPToolError as e:
+            logger.error("[Orch-advi] MCPToolError: %s", str(e))
             state.signals = [
                 {
                     "kind": "INTEREST",
@@ -370,6 +425,7 @@ class Orchestrator:
         bullets, citations = [], []
 
         if isinstance(state.summary, list):
+            logger.debug("[Orch-rend] Extracting summary list...")
             for a in state.summary:
                 s = a.get("summary", {})
                 if s:
@@ -382,6 +438,7 @@ class Orchestrator:
                         }
                     )
         elif isinstance(state.summary, dict):
+            logger.debug("[Orch-rend] Extracting summary dict...")
             bullets = state.summary.get("bullets", [])
             citations = state.summary.get("citations", [])
 
@@ -395,12 +452,14 @@ class Orchestrator:
             "confidence": None,  # could compute avg confidence if available
         }
 
+        logger.debug("[Orch-rend] Rendering chat with %s", result)
         state.rendered = render_chat(result)
         return state
 
     def welcome(self, session_id: str = "default") -> Dict[str, Any]:
         # initialize an empty session if not present
         mem = self.sessions.get(session_id) or {}
+        logger.debug("[Orch-welc] Setting session %s", session_id)
         self.sessions.set(session_id, mem, ttl_seconds=self._ttl)
 
         text = render_welcome(self.cfg)

@@ -1,8 +1,15 @@
 import re
 import sys
 from uuid import uuid4
-
+import logging
 from azure.cosmos import CosmosClient, exceptions
+
+# -------------------------
+# Logging
+# -------------------------
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 
 
 class StorageMCP:
@@ -35,7 +42,7 @@ class StorageMCP:
         Skips items whose 'summary_text' contains an error.
         """
         if not data:
-            print(f"[cosmos] No data to save to {container_name}", file=sys.stderr)
+            logger.warning(f"[MCP CosmosDB] No data to save to {container_name}", file=sys.stderr)
             return
 
         container = self.db.get_container_client(container_name)
@@ -47,9 +54,8 @@ class StorageMCP:
 
             # Skip invalid summaries
             if "[error" in summary_text.lower():
-                print(
-                    f"[cosmos] Skipping item due to summarization error: {summary_text}",
-                    file=sys.stderr,
+                logger.error(
+                    "[MCP CosmosDB] Skipping item due to summarization error: %s", summary_text
                 )
                 continue
 
@@ -57,10 +63,10 @@ class StorageMCP:
             clean_item = self._prepare_cosmos_doc(item)
 
             try:
-                # print(f"[DEBUG] Saving item to Cosmos: {clean_item}", file=sys.stderr)
+                logger.debug("[MCP CosmosDB] Saving item to Cosmos: %s", clean_item)
                 container.upsert_item(clean_item)  # avoids duplicates
                 saved += 1
             except exceptions.CosmosHttpResponseError as e:
-                print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
+                logger.error("[MCP CosmosDB] Failed to save item: %s", e, exc_info=True)
 
-        print(f"[cosmos] Saved {saved} items to {container_name}", file=sys.stderr)
+        logger.info("[MCP CosmosDB] Saved %d items to %s", saved, container_name)
