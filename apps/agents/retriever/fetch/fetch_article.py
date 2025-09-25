@@ -1,6 +1,7 @@
 import re
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
+import logging
 
 import ftfy  # pip install ftfy
 import requests
@@ -9,6 +10,13 @@ from dateutil import parser as dtp
 from googlenewsdecoder import gnewsdecoder
 from newspaper import Article
 from readability import Document
+
+# -------------------------
+# Logging
+# -------------------------
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 
 
 def _fix_encoding(s: str) -> str:
@@ -27,7 +35,7 @@ def _resolve_final_url(link: str, user_agent: str, timeout: int) -> tuple[str, s
 
     We'll do the actual fetching in fetch_and_parse with better headers & fallbacks.
     """
-    # print(f"[resolve] input: {link}")
+    # logger.debug("[Retriever-Fetch] Resolve input: %s", link)
     pu = urlparse(link)
     is_gnews = "news.google.com" in (pu.netloc or "")
 
@@ -36,20 +44,20 @@ def _resolve_final_url(link: str, user_agent: str, timeout: int) -> tuple[str, s
             decoded = gnewsdecoder(link, interval=1)
             if decoded.get("status") and decoded.get("decoded_url"):
                 real = decoded["decoded_url"]
-                # print(f"[resolve] googlenewsdecoder -> {real}")
+                logger.debug("[Retriever-Fetch] Resolve googlenewsdecoder -> %s", real)
                 return real, ""  # return just the URL, defer fetch
             else:
-                # print(f"[resolve] decoder failed: {decoded.get('message')}")
+                logger.debug("[Retriever-Fetch] Resolve decoder failed: %s", decoded.get('message'))
                 pass
         except Exception:
-            # print(f"[resolve] decoder exception: {e}")
+            logger.debug("[Retriever-Fetch] Resolve decoder exception: %s", e, exc_info=True)
             pass
 
         # 2) Fallback: ?url= param if present
         qs = parse_qs(pu.query or "")
         qurl = qs.get("url", [None])[0]
         if qurl:
-            # print(f"[resolve] using ?url= param: {qurl}")
+            logger.debug("[Retriever-Fetch] Resolve using ?url= param: %s", qurl)
             return qurl, ""
 
     # 3) Not a Google News link → just return it
@@ -117,7 +125,7 @@ def _amp_candidates(url: str) -> list[str]:
 
 def _fetch_html(url: str, user_agent: str, timeout: int) -> tuple[str, str]:
     headers = _get_headers(user_agent)
-    # print(f"[fetch] GET {url}")
+    # logger.debug("[Retriever-Fetch] GET %s", url)
     r = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
     r.raise_for_status()
     return r.url, r.text or ""
@@ -157,15 +165,13 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
     """
     final_url, html = _resolve_final_url(url, user_agent, timeout)
     src = _source_from_url(final_url)
-    if debug:
-        print(f"[start] input={url}, resolved={final_url}, src={src}")
+    logger.debug("[Retriever-Fetch] input=%s, resolved=%s, src=%s", url, final_url, src)
 
     # 1) GET the publisher page if we don't already have HTML
     if not html:
         try:
             final_url, html = _fetch_html(final_url, user_agent, timeout)
-            if debug:
-                print(f"[fetch] OK {final_url} (len={len(html)})")
+            logger.debug("[Retriever-Fetch] OK %s (len=%d)", final_url, len(html))
 
             if "msn.com" in final_url:
                 soup = BeautifulSoup(html, "lxml")
@@ -178,15 +184,12 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
                     real = og_url["content"]
 
                 if not real or "msn.com" in real:
-                    if debug:
-                        print(f"[msn] dropping MSN-only wrapper: {final_url}")
+                    logger.debug("[Retriever-Fetch] WARN msn - dropping MSN-only wrapper: %s", final_url)
                     return None
         except requests.HTTPError as e:
-            if debug:
-                print(f"[fetch] HTTPError {e.response.status_code} for {final_url}")
+            logger.debug("[Retriever-Fetch] HTTPError %d for %s", e.response.status_code, final_url)
         except requests.RequestException as e:
-            if debug:
-                print(f"[fetch] RequestException: {e}")
+            logger.debug("[Retriever-Fetch] RequestException: %s", e, exc_info=True)
 
     # 2) If we still don't have usable HTML, try AMP variants
     if not html or len(html) < 800:
@@ -195,12 +198,10 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
                 u2, h2 = _fetch_html(cand, user_agent, timeout)
                 if len(h2) > len(html):
                     final_url, html = u2, h2
-                    if debug:
-                        print(f"[amp] used {u2} (len={len(h2)})")
+                    logger.debug("[Retriever-Fetch] AMP used %s (len=%d)", u2, len(h2))
                     break
             except Exception as e:
-                if debug:
-                    print(f"[amp] fail {cand}: {e}")
+                logger.debug("[Retriever-Fetch] AMP fail %s: %s", cand, e, exc_info=True)
 
     # 3) Newspaper parse
     title, content, publish_date = "", "", ""
@@ -215,13 +216,10 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
         title = (art.title or "").strip()
         content = _clean_text(art.text or "")
         publish_date = _iso_utc(art.publish_date)
-        if debug:
-            print(
-                f"[parse] newspaper title='{title[:50]}', len(content)={len(content)}"
-            )
+        logger.debug("[Retriever-Fetch] Parse newspaper title='%s', len(content)=%d",
+                        title[:50], len(content))
     except Exception as e:
-        if debug:
-            print(f"[parse] newspaper error: {e}")
+        logger.debug("[Retriever-Fetch] Parse newspaper error: %s", e, exc_info=True)
 
     # 4) Readability fallback
     if len(content) < 400 and html:
@@ -230,8 +228,7 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
             content = r_content
             if len(title) < 5 and r_title:
                 title = r_title
-            if debug:
-                print(f"[parse] readability used (len={len(content)})")
+            logger.debug("[Retriever-Fetch] Parse readability used (len=%d)", len(content))
 
     # 5) <p> join fallback
     if len(content) < 200 and html:
@@ -246,18 +243,17 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
         joined = _clean_text("\n\n".join([t for t in paras if t]))
         if len(joined) > len(content):
             content = joined
-            if debug:
-                print(f"[parse] <p> fallback used (len={len(content)})")
+            logger.debug("[Retriever-Fetch] Parse <p> fallback used (len=%d)", len(content))
 
     # Drop empty/invalid results
     if not title or title in ("Untitled", "MSN") or not content.strip():
-        if debug:
-            print(f"[drop] invalid article -> {final_url}")
+        logger.debug("[Retriever-Fetch] Dropped invalid article -> %s", final_url)
         return None
 
     title = _fix_encoding(title)
     content = _fix_encoding(content)
 
+    logger.debug("[Retriever-Fetch] Completing fetch_and_parse...")
     return {
         "url": final_url,
         "title": title,
