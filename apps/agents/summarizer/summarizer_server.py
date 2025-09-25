@@ -6,7 +6,10 @@ from datetime import datetime
 import requests
 import yaml
 
-with open("../configs/orchestrator.yaml") as f:
+# Import our path utilities
+from common.paths import get_config_path
+
+with open(get_config_path("orchestrator.yaml")) as f:
     cfg = yaml.safe_load(f)
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")

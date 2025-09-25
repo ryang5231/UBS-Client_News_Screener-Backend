@@ -7,11 +7,14 @@ from typing import Any, Dict
 
 import yaml  # pip install pyyaml
 
+# Import our path utilities
+from common.paths import get_config_path
+
 DEFAULT_CONFIG_PATHS = (
     # 1) explicit env var
     lambda: os.environ.get("APP_CONFIG_PATH"),
-    # 2) repo root default (…/configs/google_news.yaml)
-    lambda: str(Path(__file__).resolve().parents[2] / "configs" / "news_sources.yaml"),
+    # 2) dynamic path resolution using our utility
+    lambda: str(get_config_path("news_sources.yaml")),
 )
 
 
