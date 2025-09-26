@@ -1,7 +1,7 @@
 # apps/agents/retriever_server.py
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 from agents.retriever import config as ingest_config
 from agents.retriever.run import normalize_people, run_retriever
@@ -44,7 +44,7 @@ def retrieve(params):
     return {
         "results": results,
         "source": source,
-        "retrieved_at": datetime.utcnow().isoformat() + "Z",
+        "retrieved_at": datetime.now(timezone.utc).isoformat() + "Z",
     }
 
 

@@ -1,8 +1,15 @@
 import json
 import os
 import subprocess
+import logging
 from typing import Any, Dict, Optional
 
+# -------------------------
+# Logging
+# -------------------------
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 
 class MCPToolError(Exception):
     pass
@@ -33,7 +40,7 @@ class MCPProcess:
             return
 
         # ✅ Debug: show exact launch info
-        # print(f"[DEBUG] Launching MCP process '{self.name}' with: {self.cmd} CWD={self.cwd}")
+        logger.debug("[MCP Client] Launching MCP process '%s' with: %s CWD=%s", self.name, self.cmd, self.cwd)
 
         # Ensure unbuffered IO for Python agents
         if "PYTHONUNBUFFERED" not in self.env:
@@ -56,7 +63,7 @@ class MCPProcess:
             try:
                 self.p.terminate()
             except Exception as e:
-                print(f"[WARN] Could not terminate process '{self.name}': {e}")
+                logger.warning(f"[MCP Client] Could not terminate process '{self.name}': {e}")
 
     def rpc(self, method: str, params: Dict[str, Any], timeout: float = 30.0) -> Any:
         """
@@ -66,7 +73,7 @@ class MCPProcess:
             raise MCPToolError(f"{self.name}: not started")
 
         payload = json.dumps({"method": method, "params": params})
-        # print(f"[TRACE] MCPProcess.rpc SENDING to {self.name}: {payload}")
+        logger.debug("[MCP Client] Trace: MCPProcess.rpc SENDING to %s: %s", self.name, payload)
 
         try:
             # Write to process
@@ -75,7 +82,7 @@ class MCPProcess:
 
             # Read single line JSON response
             line = self.p.stdout.readline()
-            # print(f"[TRACE] MCPProcess.rpc RAW STDOUT from {self.name}: {line!r}")
+            logger.debug("[MCP Client] Trace: MCPProcess.rpc RAW STDOUT from %s: %r", self.name, line)
 
             if not line.strip():
                 # Process didn't return anything, grab stderr for debugging
@@ -94,7 +101,7 @@ class MCPProcess:
             # Parse JSON
             data = json.loads(line)
         except json.JSONDecodeError as e:
-            print(f"[ERROR] JSONDecodeError - Raw line: {line}")
+            logger.error("[MCP Client] JSONDecodeError - Raw line: %s", line)
             raise MCPToolError(f"{self.name}: bad JSON: {line}") from e
         except OSError as e:
             err_output = ""
@@ -103,14 +110,14 @@ class MCPProcess:
                     err_output = self.p.stderr.read() or ""
                 except Exception:
                     pass
-            print(f"[ERROR] Pipe failure writing to {self.name}. STDERR:\n{err_output}")
+            logger.error("[MCP Client] Pipe failure writing to %s. STDERR:\n%s", self.name, err_output)
             raise MCPToolError(
                 f"{self.name}: pipe write/read failed: {e}\nStderr:\n{err_output}"
             )
 
         # Handle error response
         if "error" in data:
-            print(f"[ERROR] {self.name} returned error: {data['error']}")
+            logger.error("[MCP Client] %s returned error: %s", self.name, data['error'])
             raise MCPToolError(f"{self.name}: {data['error']}")
 
         # ✅ FIX: return the whole object if "result" key missing
@@ -128,16 +135,16 @@ class MCPRegistry:
         env: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
     ) -> None:
-        # print(f"[DEBUG] Registering MCP server '{name}' with cmd={cmd} cwd={cwd}")
+        logger.debug("[MCP Client] Registering MCP server '%s' with cmd=%s cwd=%s", name, cmd, cwd)
         self.procs[name] = MCPProcess(name, cmd, env, cwd)
 
     def start_all(self) -> None:
-        # print("[DEBUG] Starting all MCP processes...")
+        logger.debug("[MCP Client] Starting all MCP processes...")
         for p in self.procs.values():
             p.start()
 
     def stop_all(self) -> None:
-        # print("[DEBUG] Stopping all MCP processes...")
+        logger.debug("[MCP Client] Stopping all MCP processes...")
         for p in self.procs.values():
             p.stop()
 
@@ -147,5 +154,5 @@ class MCPRegistry:
         if name not in self.procs:
             raise MCPToolError(f"unknown MCP server '{name}'")
 
-        # print(f"[TRACE] MCPRegistry.call -> {name}.{method} params={params}")
+        logger.debug("[MCP Client] Trace MCPRegistry.call -> %s.%s params=%s", name, method, params)
         return self.procs[name].rpc(method, params, timeout)
