@@ -11,10 +11,11 @@ import logging
 import yaml
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
-from orchestrator.llm import LLMError, build_llm
-from orchestrator.mcp_client import MCPRegistry, MCPToolError
-from orchestrator.mcp_storage import StorageMCP
-from orchestrator.session_store import SessionStore, build_store
+
+from apps.orchestrator.llm import LLMError, build_llm
+from apps.orchestrator.mcp_client import MCPRegistry, MCPToolError
+from apps.orchestrator.mcp_storage import StorageMCP
+from apps.orchestrator.session_store import SessionStore, build_store
 
 load_dotenv()
 
@@ -170,14 +171,14 @@ class Orchestrator:
         self.routes_cfg = routes_cfg
 
         # --- Cosmos DB setup ---
-        cosmos_url = os.getenv("COSMOS_ENDPOINT")
-        cosmos_key = os.getenv("COSMOS_KEY")
-        cosmos_db_name = os.getenv("COSMOSDB_NAME")
+        cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
+        cosmos_key = os.getenv("COSMOS_KEY", "")
+        cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         # container name
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
-        # MCP registry
-        app_cwd = os.getenv("APP_CWD")
+        # MCP registry - use dynamic path resolution
+        app_cwd = self._resolve_apps_cwd()
         self.registry = MCPRegistry()
         for name, s in mcp_cfg.get("servers", {}).items():
             if not s.get("enabled", True):
@@ -206,6 +207,43 @@ class Orchestrator:
 
         # Build graph
         self.app = self._build_graph()
+
+    def _resolve_apps_cwd(self) -> str:
+        """
+        Dynamically resolve the apps directory path for MCP servers.
+        Works in both development and Docker container environments.
+        """
+        # Method 1: Check environment variable first (Docker override)
+        app_cwd = os.getenv("APP_CWD")
+        if app_cwd and Path(app_cwd).exists():
+            return app_cwd
+
+        # Method 2: Use dynamic path resolution
+        # Check if PROJECT_ROOT is set (Docker environment)
+        if "PROJECT_ROOT" in os.environ:
+            apps_path = Path(os.environ["PROJECT_ROOT"]) / "apps"
+            if apps_path.exists():
+                return str(apps_path)
+
+        # Method 3: Find project root and construct apps path
+        current = Path(__file__).resolve()
+        for parent in [current.parent] + list(current.parents):
+            apps_path = parent / "apps"
+            if apps_path.exists() and (parent / "configs").exists():
+                return str(apps_path)
+
+        # Method 4: Docker fallback
+        docker_apps = Path("/app/apps")
+        if docker_apps.exists():
+            return str(docker_apps)
+
+        # Method 5: Current working directory
+        cwd_apps = Path.cwd() / "apps"
+        if cwd_apps.exists():
+            return str(cwd_apps)
+
+        # Last resort: return relative path
+        return "apps"
 
     # MCP wrappers
     def retriever_search(
@@ -511,7 +549,6 @@ class Orchestrator:
                 "session_id": session_id,
             },
         }
-
 
 
 def main():
