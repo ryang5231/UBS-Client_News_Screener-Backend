@@ -13,7 +13,9 @@ logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
-with open("../configs/orchestrator.yaml") as f:
+from common.paths import get_config_path
+
+with open(get_config_path("orchestrator.yaml")) as f:
     cfg = yaml.safe_load(f)
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")

@@ -3,10 +3,11 @@ import json
 import logging
 import os
 import ssl
-import aiohttp
-import certifi
 from datetime import datetime, timezone
 from typing import Dict
+
+import aiohttp
+import certifi
 from azure.cosmos import CosmosClient
 from dotenv import load_dotenv
 
@@ -59,9 +60,11 @@ class OpenRouterAdvisoryModel:
             "Content-Type": "application/json",
         }
 
-    async def extract_sentiments(self, text: str, author: str, max_words: int = 150) -> Dict:
+    async def extract_sentiments(
+        self, text: str, author: str, max_words: int = 150
+    ) -> Dict:
         prompt = f"""
-        You are an experienced investment bank advisor tasked with doing background research on 
+        You are an experienced investment bank advisor tasked with doing background research on
         individuals for the bank to assess their suitability as a potential client for investment banking.
 
         Below is a collection of multiple news articles and summaries about {author}.
@@ -73,8 +76,8 @@ class OpenRouterAdvisoryModel:
         {text}
         ---
 
-        Important: Every answer must be substantiated with references to the specific article(s) 
-        (e.g., by explicitly citing the article source or context). 
+        Important: Every answer must be substantiated with references to the specific article(s)
+        (e.g., by explicitly citing the article source or context).
         Sources must be cited in the following format:
         [<integer: article_id>, <string: cited portion of the article>]
         (e.g.: "net_worth_sgd_sources": [[1, "Article 1 states 'Musk’s net worth is $250B'"]])
@@ -192,7 +195,14 @@ class OpenRouterAdvisoryModel:
                 "error": str(e),
             }
 
-async def process_articles(advisor, news_articles: list = [], file_path: str = None, max_words: int = 200):
+
+async def process_articles(
+    # TODO: Resolve the mypy error here
+    advisor,
+    news_articles: list = [],
+    file_path: str = None,
+    max_words: int = 200,
+):
     results = []
     articles_by_hnwi = {}
     logger.debug("[Advisory] Processing articles...")
@@ -209,24 +219,32 @@ async def process_articles(advisor, news_articles: list = [], file_path: str = N
             if hnwi_name not in articles_by_hnwi:
                 articles_by_hnwi[hnwi_name] = []
             articles_by_hnwi[hnwi_name].append(article)
-        
+
     for hnwi_name, articles in articles_by_hnwi.items():
         # Combine all article texts into one context
         combined_text = "\n\n".join(
-            [f"Title: {a.get('title')}\nContent: {a.get('content')}" for a in articles if a.get("content")]
+            [
+                f"Title: {a.get('title')}\nContent: {a.get('content')}"
+                for a in articles
+                if a.get("content")
+            ]
         )
 
         logger.debug("[Advisory] Using %d articles on %s for advice...",
                       len(articles), hnwi_name)
-        summary_result = await advisor.extract_sentiments(combined_text, hnwi_name, max_words)
+        summary_result = await advisor.extract_sentiments(
+            combined_text, hnwi_name, max_words
+        )
 
         if summary_result["success"]:
-            results.append({
-                "hnwi_name": hnwi_name,
-                "articles_considered": [a.get("id") for a in articles],
-                "advisory": summary_result,
-                "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
-            })
+            results.append(
+                {
+                    "hnwi_name": hnwi_name,
+                    "articles_considered": [a.get("id") for a in articles],
+                    "advisory": summary_result,
+                    "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
+                }
+            )
         else:
             logger.warning("[Advisory] Failed to use articles to advise on"
                             " %s: %s",
@@ -241,12 +259,13 @@ async def process_articles(advisor, news_articles: list = [], file_path: str = N
 # -------------------------
 DISPATCH = {"advise": OpenRouterAdvisoryModel.extract_sentiments}
 
+
 async def main():
     openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
     if not openrouter_api_key:
         logger.error("[Advisory] Please set OPENROUTER_API_KEY in your .env file")
         return
-    
+
     endpoint = os.getenv("COSMOS_ENDPOINT")
     key = os.getenv("COSMOS_KEY")
     db_name = os.getenv("COSMOSDB_NAME", "fyp-db")
@@ -259,14 +278,15 @@ async def main():
     # Example query: select all items
     query = "SELECT * FROM c"
 
-    news_articles = list(container.query_items(
-        query=query,
-        enable_cross_partition_query=True
-    ))
+    news_articles = list(
+        container.query_items(query=query, enable_cross_partition_query=True)
+    )
 
     pipeline = OpenRouterAdvisoryModel(openrouter_api_key)
     # advice = await process_articles(pipeline, file_path="sample_news_summaries.json", max_words=100)
-    advice = await process_articles(pipeline, news_articles=news_articles, max_words=100)
+    advice = await process_articles(
+        pipeline, news_articles=news_articles, max_words=100
+    )
 
     if advice:
         os.makedirs("results", exist_ok=True)
