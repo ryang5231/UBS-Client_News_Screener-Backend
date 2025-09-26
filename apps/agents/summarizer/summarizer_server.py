@@ -13,6 +13,7 @@ logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
+# Import our path utilities
 from common.paths import get_config_path
 
 with open(get_config_path("orchestrator.yaml")) as f:
