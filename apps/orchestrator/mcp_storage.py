@@ -63,7 +63,7 @@ class StorageMCP:
             clean_item = self._prepare_cosmos_doc(item)
 
             try:
-                # print(f"[DEBUG] Saving item to Cosmos: {clean_item}", file=sys.stderr)
+                logger.debug("[MCP CosmosDB] Saving item to Cosmos: %s", clean_item)
                 container.upsert_item(clean_item)  # avoids duplicates
                 saved += 1
             except exceptions.CosmosHttpResponseError as e:

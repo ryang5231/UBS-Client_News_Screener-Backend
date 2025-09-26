@@ -183,7 +183,7 @@ def run_retriever(
             logger.debug("[Retriever] (%s) ✅ kept: %s", person, (title or "")[:100])
             time.sleep(delay_s)
 
-        logger.debug("[Retriever] - SUMMARY %s: %d kept, %d dropped", person, kept, dropped)
+        logger.info("[Retriever] - SUMMARY %s: %d kept, %d dropped", person, kept, dropped)
 
     # ---- Sort by date ----
     results.sort(key=_sort_key_publish_date, reverse=True)
@@ -200,62 +200,103 @@ def run_retriever(
 
     return results
 
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser for the retriever."""
+    parser = argparse.ArgumentParser(description="HNWI News Retriever Pipeline")
 
-# -------------------------
-#  CLI Wrapper 
-# -------------------------
-def main():
-    ap = argparse.ArgumentParser(description="HNWI News Retriever Pipeline")
-    ap.add_argument(
-        "--people", required=True, type=str, help="Comma-separated list of names"
+    # Core options
+    parser.add_argument(
+        "--people",
+        required=True,
+        type=str,
+        help="Comma-separated list of names",
     )
-    ap.add_argument("--limit", type=int, default=ingest_config.MAX_PER_PERSON)
-    ap.add_argument("--delay", type=float, default=ingest_config.DEFAULT_DELAY_S)
-    ap.add_argument("--out", type=str, default=None, help="CSV file path")
-    ap.add_argument(
-        "--json",
-        dest="json_path",
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=ingest_config.MAX_PER_PERSON,
+        help="Max number of articles per person",
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=ingest_config.DEFAULT_DELAY_S,
+        help="Delay in seconds between requests",
+    )
+    parser.add_argument(
+        "--source",
+        choices=["google", "yahoo", "bing", "profile", "all"],
+        default="google",
+        help="News source backend to use",
+    )
+    parser.add_argument(
+        "--filter-mode",
+        choices=["strict", "balanced", "loose"],
+        default="balanced",
+        help="Relevance gate aggressiveness",
+    )
+    parser.add_argument(
+        "--no-filter",
+        action="store_true",
+        help="Disable relevance filter",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable debug logging",
+    )
+
+    # Output options
+    parser.add_argument(
+        "--out",
+        dest="out_csv",
         type=str,
         default=None,
-        help="JSON file path (array)",
+        help="CSV file path",
     )
-    ap.add_argument(
+    parser.add_argument(
+        "--json",
+        dest="out_json",
+        type=str,
+        default=None,
+        help="JSON file path (array format)",
+    )
+    parser.add_argument(
         "--jsonl",
-        dest="jsonl_path",
+        dest="out_jsonl",
         type=str,
         default=None,
         help="JSONL file path (one object per line)",
     )
-    ap.add_argument("--sqlite", type=str, default=None, help="SQLite DB path")
-    ap.add_argument(
+    parser.add_argument(
+        "--sqlite",
+        dest="sqlite_db",
+        type=str,
+        default=None,
+        help="SQLite DB path",
+    )
+    parser.add_argument(
         "--excel",
         dest="excel_path",
         type=str,
         default=None,
         help="Excel .xlsx path (one sheet per person)",
     )
-    ap.add_argument("--no-filter", action="store_true", help="Disable relevance filter")
-    ap.add_argument("--debug", action="store_true", help="Debug logging")
-    ap.add_argument(
-        "--filter-mode",
-        choices=["strict", "balanced", "loose"],
-        default="balanced",
-        help="Relevance gate aggressiveness",
-    )
-    ap.add_argument(
-        "--source",
-        choices=["google", "yahoo", "bing", "profile", "all"],
-        default="google",
-        help="News source backend to use",
-    )
-    ap.add_argument(
+    parser.add_argument(
         "--profile-json",
         type=str,
         default=None,
         help="JSON file path for profile data (for --source profile)",
     )
 
-    args = ap.parse_args()
+    return parser
+
+
+# -------------------------
+#  CLI Wrapper 
+# -------------------------
+def main():
+    args = build_parser().parse_args()
 
     run_retriever(
         people=normalize_people(args.people),

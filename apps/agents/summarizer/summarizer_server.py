@@ -10,7 +10,7 @@ import yaml
 # Logging
 # -------------------------
 logging.basicConfig(level=logging.INFO)
-logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 with open("../configs/orchestrator.yaml") as f:

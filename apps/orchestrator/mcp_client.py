@@ -93,7 +93,7 @@ class MCPProcess:
                     except Exception:
                         pass
 
-                # print(f"[ERROR] MCPProcess.rpc no response. STDERR:\n{err_output}")
+                logger.error("[MCP Client] MCPProcess.rpc no response: %s", err_output)
                 raise MCPToolError(
                     f"{self.name}: no response (agent may have crashed). Stderr:\n{err_output}"
                 )

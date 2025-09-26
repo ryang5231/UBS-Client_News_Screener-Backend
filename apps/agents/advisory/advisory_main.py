@@ -272,10 +272,9 @@ async def main():
         os.makedirs("results", exist_ok=True)
         with open("results/sentiments_and_advice.json", "w", encoding="utf-8") as f:
             json.dump(advice, f, indent=2, ensure_ascii=False)
-        # print(f"✅ Completed {len(summarized_results)} summaries.")
         logger.info("[Advisory] Advised Successfully!")
     else:
-        logger.warning("[Advisory] Advice not generated due to error(s).")
+        logger.warning("[Advisory] Advice generation faced several errors.")
 
 
 if __name__ == "__main__":

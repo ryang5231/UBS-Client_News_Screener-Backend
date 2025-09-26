@@ -11,7 +11,7 @@ from agents.retriever.run import normalize_people, run_retriever
 # -------------------------
 # Change to level=logging.DEBUG to see debug statements
 logging.basicConfig(level=logging.INFO)
-logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 

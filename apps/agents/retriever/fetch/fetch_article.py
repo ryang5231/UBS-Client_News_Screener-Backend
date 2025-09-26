@@ -15,7 +15,7 @@ from readability import Document
 # Logging
 # -------------------------
 logging.basicConfig(level=logging.INFO)
-logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
@@ -44,20 +44,20 @@ def _resolve_final_url(link: str, user_agent: str, timeout: int) -> tuple[str, s
             decoded = gnewsdecoder(link, interval=1)
             if decoded.get("status") and decoded.get("decoded_url"):
                 real = decoded["decoded_url"]
-                # logger.debug("[Retriever-Fetch] Resolve googlenewsdecoder -> %s", real)
+                logger.debug("[Retriever-Fetch] Resolve googlenewsdecoder -> %s", real)
                 return real, ""  # return just the URL, defer fetch
             else:
-                # logger.debug("[Retriever-Fetch] Resolve decoder failed: %s", decoded.get('message'))
+                logger.debug("[Retriever-Fetch] Resolve decoder failed: %s", decoded.get('message'))
                 pass
         except Exception:
-            # logger.debug("[Retriever-Fetch] Resolve decoder exception: %s", e, exc_info=True)
+            logger.debug("[Retriever-Fetch] Resolve decoder exception: %s", e, exc_info=True)
             pass
 
         # 2) Fallback: ?url= param if present
         qs = parse_qs(pu.query or "")
         qurl = qs.get("url", [None])[0]
         if qurl:
-            # logger.debug("[Retriever-Fetch] Resolve using ?url= param: %s", qurl)
+            logger.debug("[Retriever-Fetch] Resolve using ?url= param: %s", qurl)
             return qurl, ""
 
     # 3) Not a Google News link → just return it
@@ -253,6 +253,7 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
     title = _fix_encoding(title)
     content = _fix_encoding(content)
 
+    logger.debug("[Retriever-Fetch] Completing fetch_and_parse...")
     return {
         "url": final_url,
         "title": title,
