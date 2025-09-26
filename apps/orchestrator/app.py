@@ -16,6 +16,9 @@ from apps.orchestrator.llm import LLMError, build_llm
 from apps.orchestrator.mcp_client import MCPRegistry, MCPToolError
 from apps.orchestrator.mcp_storage import StorageMCP
 from apps.orchestrator.session_store import SessionStore, build_store
+from apps.common.paths import ensure_apps_in_path, get_config_path
+
+ensure_apps_in_path()
 
 load_dotenv()
 
@@ -554,10 +557,10 @@ class Orchestrator:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mcp", default="../configs/mcp_servers.yaml")
-    ap.add_argument("--orch", default="../configs/orchestrator.yaml")
-    ap.add_argument("--routes", default="../configs/routes.yaml")
-    ap.add_argument("--llm", default="../configs/llm.yaml")
+    ap.add_argument("--mcp", default=get_config_path("mcp_servers.yaml"))
+    ap.add_argument("--orch", default=get_config_path("orchestrator.yaml"))
+    ap.add_argument("--routes", default=get_config_path("routes.yaml"))
+    ap.add_argument("--llm", default=get_config_path("llm.yaml"))
     ap.add_argument("--prompt", default="recent news about Elon Musk?")
     ap.add_argument("--session", default="demo")
     ap.add_argument("--render", choices=["chat", "json"], default="chat")
