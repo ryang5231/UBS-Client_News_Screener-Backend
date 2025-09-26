@@ -4,7 +4,7 @@ import logging
 import os
 import ssl
 from datetime import datetime, timezone
-from typing import Dict  # , List
+from typing import Dict
 
 import aiohttp
 import certifi
@@ -22,6 +22,7 @@ load_dotenv()
 # Logging
 # -------------------------
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
@@ -158,7 +159,7 @@ class OpenRouterAdvisoryModel:
                         try:
                             result_json = json.loads(cleaned)
                         except json.JSONDecodeError:
-                            logger.error(f"Invalid JSON returned: {content}")
+                            logger.error(f"[Advisory] Invalid JSON returned: {content}")
                             return {
                                 "model_type": self.model,
                                 "success": False,
@@ -180,14 +181,14 @@ class OpenRouterAdvisoryModel:
                     }
 
         except asyncio.TimeoutError:
-            logger.error("OpenRouter API request timed out")
+            logger.error("[Advisory] OpenRouter API request timed out")
             return {
                 "model_type": self.model,
                 "success": False,
                 "error": "Timeout",
             }
         except Exception as e:
-            logger.error(f"OpenRouter summarization failed: {e}")
+            logger.error(f"[Advisory] OpenRouter summarization failed: {e}")
             return {
                 "model_type": self.model,
                 "success": False,
@@ -204,8 +205,9 @@ async def process_articles(
 ):
     results = []
     articles_by_hnwi = {}
-    if file_path is None or len(news_articles) == 0:
-        logger.error("Error: news source not provided (no file path/Azure source)")
+    logger.debug("[Advisory] Processing articles...")
+    if file_path is None and len(news_articles) == 0:
+        logger.error("[Advisory] Article source not provided (no file path/Azure source)")
         return
     else:
         if file_path is not None:
@@ -228,7 +230,8 @@ async def process_articles(
             ]
         )
 
-        logger.info(f"Processing {len(articles)} articles for {hnwi_name}")
+        logger.debug("[Advisory] Using %d articles on %s for advice...",
+                      len(articles), hnwi_name)
         summary_result = await advisor.extract_sentiments(
             combined_text, hnwi_name, max_words
         )
@@ -243,10 +246,11 @@ async def process_articles(
                 }
             )
         else:
-            logger.warning(
-                f"Failed to summarize articles for {hnwi_name}: {summary_result.get('error')}"
-            )
+            logger.warning("[Advisory] Failed to use articles to advise on"
+                            " %s: %s",
+                            hnwi_name, summary_result.get('error'))
 
+    logger.debug("[Advisory] Finished processing articles.")
     return results
 
 
@@ -259,7 +263,7 @@ DISPATCH = {"advise": OpenRouterAdvisoryModel.extract_sentiments}
 async def main():
     openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
     if not openrouter_api_key:
-        logger.error("Please set OPENROUTER_API_KEY in your .env file")
+        logger.error("[Advisory] Please set OPENROUTER_API_KEY in your .env file")
         return
 
     endpoint = os.getenv("COSMOS_ENDPOINT")
@@ -284,12 +288,13 @@ async def main():
         pipeline, news_articles=news_articles, max_words=100
     )
 
-    os.makedirs("results", exist_ok=True)
-    with open("results/sentiments_and_advice.json", "w", encoding="utf-8") as f:
-        json.dump(advice, f, indent=2, ensure_ascii=False)
-
-    # print(f"✅ Completed {len(summarized_results)} summaries.")
-    logger.info("Advised Successfully!")
+    if advice:
+        os.makedirs("results", exist_ok=True)
+        with open("results/sentiments_and_advice.json", "w", encoding="utf-8") as f:
+            json.dump(advice, f, indent=2, ensure_ascii=False)
+        logger.info("[Advisory] Advised Successfully!")
+    else:
+        logger.warning("[Advisory] Advice generation faced several errors.")
 
 
 if __name__ == "__main__":
