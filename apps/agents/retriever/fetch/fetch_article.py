@@ -15,6 +15,7 @@ from readability import Document
 # Logging
 # -------------------------
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 

@@ -24,6 +24,7 @@ __all__ = ["run_retriever"]
 logger = logging.getLogger(__name__)
 # run_retriever param: debug=True, controls debug mode
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
 
 
 # -------------------------
