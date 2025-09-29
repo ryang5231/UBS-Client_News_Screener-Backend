@@ -16,6 +16,10 @@ from orchestrator.mcp_client import MCPRegistry, MCPToolError
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
 from orchestrator.session_store import SessionStore, build_store
+from apps.common.paths import ensure_apps_in_path, get_config_path
+
+
+ensure_apps_in_path()
 
 load_dotenv()
 
@@ -177,9 +181,9 @@ class Orchestrator:
         self.routes_cfg = routes_cfg
 
         # --- Cosmos DB setup ---
-        cosmos_url = os.getenv("COSMOS_ENDPOINT")
-        cosmos_key = os.getenv("COSMOS_KEY")
-        cosmos_db_name = os.getenv("COSMOSDB_NAME")
+        cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
+        cosmos_key = os.getenv("COSMOS_KEY", "")
+        cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         # container name
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
@@ -204,7 +208,18 @@ class Orchestrator:
             try:
                 self.llm = build_llm(llm_cfg)
             except Exception as e:
-                print(f"[router] LLM unavailable: {e} (fallback to regex)")
+                self.logger.log(
+                    level="WARNING",
+                    event="llm_unavailable",
+                    session_id=self._session_id or "default",
+                    intent="fallback",
+                    entity=None,  # or specify relevant entity if you have one
+                    meta={
+                        "message": "[Orch-Router] LLM unavailable, fallback to regex",
+                        "exception": str(e)[:200],  # optional: truncate if too long
+                    },
+                    exc_info=True,
+                )
 
         # Session store (memory default; Redis if configured)
         ss_cfg = self.cfg.get("session_store") or {}
@@ -217,6 +232,43 @@ class Orchestrator:
 
         # Build graph
         self.app = self._build_graph()
+
+    def _resolve_apps_cwd(self) -> str:
+        """
+        Dynamically resolve the apps directory path for MCP servers.
+        Works in both development and Docker container environments.
+        """
+        # Method 1: Check environment variable first (Docker override)
+        app_cwd = os.getenv("APP_CWD")
+        if app_cwd and Path(app_cwd).exists():
+            return app_cwd
+
+        # Method 2: Use dynamic path resolution
+        # Check if PROJECT_ROOT is set (Docker environment)
+        if "PROJECT_ROOT" in os.environ:
+            apps_path = Path(os.environ["PROJECT_ROOT"]) / "apps"
+            if apps_path.exists():
+                return str(apps_path)
+
+        # Method 3: Find project root and construct apps path
+        current = Path(__file__).resolve()
+        for parent in [current.parent] + list(current.parents):
+            apps_path = parent / "apps"
+            if apps_path.exists() and (parent / "configs").exists():
+                return str(apps_path)
+
+        # Method 4: Docker fallback
+        docker_apps = Path("/app/apps")
+        if docker_apps.exists():
+            return str(docker_apps)
+
+        # Method 5: Current working directory
+        cwd_apps = Path.cwd() / "apps"
+        if cwd_apps.exists():
+            return str(cwd_apps)
+
+        # Last resort: return relative path
+        return "apps"
 
     # MCP wrappers
     def retriever_search(
@@ -232,8 +284,6 @@ class Orchestrator:
             "limit": limit or 3,
             "debug": True,
         }
-
-        # print(f"[DEBUG] retriever_search sending params: {params}")
 
         result = self.registry.call("retriever", method, params)
         self.logger.log(
@@ -490,10 +540,18 @@ class Orchestrator:
                 )
 
                 if not isinstance(new_summaries, list):
-                    print(
-                        "[ERROR] Summarizer returned unexpected format:",
-                        type(new_summaries),
+                    self.logger.log(
+                        level="ERROR",
+                        event="summarizer_unexpected_format",
+                        session_id=self._session_id or "default",
+                        intent="summarization",
+                        entity=None,  # replace with relevant entity if available
+                        meta={
+                            "message": "[Orch-summ.] Summarizer returned unexpected format",
+                            "returned_type": str(type(new_summaries)),
+                        },
                     )
+
                     return state
 
                 for d, s in zip(docs_to_summarize, new_summaries):
@@ -534,8 +592,14 @@ class Orchestrator:
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
-        if not state.entity or not state.summary:
-            return state
+        self.logger.log(
+            level="DEBUG",
+            event="no_entity_or_summary",
+            session_id=self._session_id or "default",
+            intent="advisory_query",
+            entity=state.entity,
+            meta={"message": "[Orch-advi] No entity or summary found, returning..."},
+        )
         try:
             state.signals = self.advisory_extract(state.summary)
             self.logger.log(
@@ -699,10 +763,10 @@ class Orchestrator:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mcp", default="../configs/mcp_servers.yaml")
-    ap.add_argument("--orch", default="../configs/orchestrator.yaml")
-    ap.add_argument("--routes", default="../configs/routes.yaml")
-    ap.add_argument("--llm", default="../configs/llm.yaml")
+    ap.add_argument("--mcp", default=get_config_path("mcp_servers.yaml"))
+    ap.add_argument("--orch", default=get_config_path("orchestrator.yaml"))
+    ap.add_argument("--routes", default=get_config_path("routes.yaml"))
+    ap.add_argument("--llm", default=get_config_path("llm.yaml"))
     ap.add_argument("--prompt", default="recent news about Elon Musk?")
     ap.add_argument("--session", default="demo")
     ap.add_argument("--render", choices=["chat", "json"], default="chat")

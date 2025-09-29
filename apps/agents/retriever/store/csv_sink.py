@@ -4,7 +4,6 @@
 
 # FIELDS = ["person", "title", "publish_date", "url", "source", "content", "comments"]
 
-
 # def write_csv(path: str, rows: List[Dict]) -> None:
 #     if not rows:
 #         print("No rows to write")

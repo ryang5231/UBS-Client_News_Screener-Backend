@@ -1,12 +1,22 @@
 import json
 import os
 import sys
-from datetime import datetime
-
+from datetime import datetime, timezone
+import logging
 import requests
 import yaml
 
-with open("../configs/orchestrator.yaml") as f:
+# Import our path utilities
+from common.paths import get_config_path
+
+# -------------------------
+# Logging
+# -------------------------
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
+
+with open(get_config_path("orchestrator.yaml")) as f:
     cfg = yaml.safe_load(f)
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
@@ -57,13 +67,14 @@ def summarize_article(article_text: str, title: str) -> dict:
     # parse JSON returned by the model
     try:
         return json.loads(content)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as e:
         # fallback in case the model returns invalid JSON
+        logger.debug("[Summ. MCP] JSON Decode Error: %s", e, exc_info=True)
         return {
             "summary_text": content,
             "model_type": OPENROUTER_MODEL,
             "is_relevant": True,
-            "created_at": datetime.utcnow().isoformat() + "Z",
+            "created_at": datetime.now(timezone.utc).isoformat() + "Z",
             "business_area": "news",
             "is_fact": True,
         }
@@ -75,14 +86,17 @@ def clean_summary_text(summary_obj):
     """
     text = summary_obj.get("summary_text", "")
     if text.startswith("```json"):
+        logger.debug("[Summ. MCP] JSON wrapper detected.")
         try:
-            import json
-
+            logger.debug("[Summ. MCP] Cleaning summary text...")
             # remove the ```json wrapper
             json_str = text.strip("```json\n").strip("```")
             parsed = json.loads(json_str)
             return parsed.get("summary_text", text)
-        except Exception:
+        except Exception as e:
+            logger.debug(
+                "[Summ. MCP] Error cleaning summary text: %s", e, exc_info=True
+            )
             return text
     return text
 
@@ -93,10 +107,17 @@ def summarize(params):
     business_area = "news"
     new_docs = []
 
+    alr_summarized_count = 0
+
     for d in docs:
         # ✅ Skip if summary already exists
         if "summary" in d and d["summary"].get("summary_text"):
             # Already summarized, just pass through unchanged
+            logger.debug(
+                "[Summ. MCP] Existing summary found for %s. Continuing...",
+                d.get("title", "(untitled)"),
+            )
+            alr_summarized_count += 1
             new_docs.append(d)
             continue
 
@@ -108,11 +129,17 @@ def summarize(params):
                 content, title
             )  # directly use the returned dict
         except Exception as e:
+            logger.debug(
+                "[Summ. MCP] Failed to generate summary for %s: %s",
+                title,
+                e,
+                exc_info=True,
+            )
             summary_obj = {
                 "summary_text": f"[error generating summary: {e}]",
                 "model_type": model_type,
                 "is_relevant": True,
-                "created_at": datetime.utcnow().isoformat() + "Z",
+                "created_at": datetime.now(timezone.utc).isoformat() + "Z",
                 "business_area": business_area,
                 "is_fact": True,
             }
@@ -122,6 +149,11 @@ def summarize(params):
         new_article["summary"] = summary_obj
         new_docs.append(new_article)
 
+    logger.debug(
+        "[Summ. MCP] Summarized %d articles, with %d having existing summaries.",
+        len(new_docs),
+        alr_summarized_count,
+    )
     return {"result": new_docs}
 
 
@@ -136,17 +168,19 @@ def main():
             msg = json.loads(line)
             fn = DISPATCH.get(msg.get("method"))
             if not fn:
+                logger.error("[Summ. MCP] Failed: unknown/missing method")
                 sys.stdout.write(json.dumps({"error": "unknown method"}) + "\n")
             else:
                 sys.stdout.write(json.dumps(fn(msg.get("params", {}))) + "\n")
             sys.stdout.flush()
         except Exception as e:
+            logger.error("[Summ. MCP] Failed to run: %s", e, exc_info=True)
             sys.stdout.write(json.dumps({"error": str(e)}) + "\n")
             sys.stdout.flush()
 
 
 if __name__ == "__main__":
     if not OPENROUTER_API_KEY:
-        print("ERROR: OPENROUTER_API_KEY not set in environment", file=sys.stderr)
+        logger.error("[Summ. MCP] OPENROUTER_API_KEY not set in environment.")
         sys.exit(1)
     main()

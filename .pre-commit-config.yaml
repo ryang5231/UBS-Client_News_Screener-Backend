@@ -15,12 +15,6 @@ repos:
         args: [--fix]           # auto-fixes where safe
       - id: ruff-format         # ultra-fast formatter (compatible w/ black)
 
-  - repo: https://github.com/pycqa/isort
-    rev: 5.13.2
-    hooks:
-      - id: isort
-        args: ["--profile=black", "--line-length=100"]
-
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: v1.10.0
     hooks:
