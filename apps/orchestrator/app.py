@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -12,6 +13,7 @@ from dotenv import load_dotenv
 from langgraph.graph import StateGraph
 from orchestrator.llm import LLMError, build_llm
 from orchestrator.mcp_client import MCPRegistry, MCPToolError
+from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
 from orchestrator.session_store import SessionStore, build_store
 
@@ -181,6 +183,11 @@ class Orchestrator:
         # container name
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
+        # --- Logger setup ---
+        self.logger = LoggerMCP(
+            storage=self.storage, container="logs", level=logging.INFO
+        )
+
         # MCP registry
         app_cwd = os.getenv("APP_CWD")
         self.registry = MCPRegistry()
@@ -229,7 +236,15 @@ class Orchestrator:
         # print(f"[DEBUG] retriever_search sending params: {params}")
 
         result = self.registry.call("retriever", method, params)
-        print(f"[DEBUG] retriever_search received: {result}")
+        self.logger.log(
+            level="INFO",
+            event="news_retrieved",
+            session_id=self._session_id or "default",
+            intent="news_lookup",
+            entity=entity,
+            meta={"result_preview": str(result)[:200]},
+        )
+
         return result
 
     def retriever_financials(self, symbol: str):
@@ -248,7 +263,14 @@ class Orchestrator:
 
         try:
             result = self.registry.call("retriever", method, params)
-            print(f"[DEBUG] retriever_financials received: {result}")
+            self.logger.log(
+                level="INFO",
+                event="financial_retrieved",
+                session_id=self._session_id or "default",
+                intent="financial_lookup",
+                entity=symbol.upper(),
+                meta={"result_preview": str(result)[:200]},
+            )
 
             # Validate response structure
             if not isinstance(result, dict):
@@ -263,7 +285,14 @@ class Orchestrator:
             return result
 
         except Exception as e:
-            print(f"[ERROR] retriever_financials failed: {e}")
+            self.logger.log(
+                level="ERROR",
+                event="financial_retrieval_failed",
+                session_id=self._session_id or "default",
+                intent="financial_lookup",
+                entity=symbol.upper(),
+                error=str(e),
+            )
             return {"error": str(e), "symbol": symbol.upper()}
 
     def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
@@ -283,9 +312,24 @@ class Orchestrator:
             try:
                 routed = llm_route(self.llm, state.text)
             except LLMError as e:
-                print(f"[route llm] {e}")
+                self.logger.log(
+                    level="ERROR",
+                    event="route_llm_failed",
+                    session_id=self._session_id or "default",
+                    user_input=state.text,
+                    error=str(e),
+                )
         if not routed:
             routed = route_intent_regex(state.text, self.routes_cfg)
+
+        self.logger.log(
+            level="INFO",
+            event="route_completed",
+            session_id=self._session_id or "default",
+            user_input=state.text,
+            intent=routed.get("intent"),
+            entity=routed.get("slots", {}).get("entity"),
+        )
 
         print(f"[DEBUG] Routed intent: {routed}")  # DEBUG
 
@@ -325,6 +369,12 @@ class Orchestrator:
             state.rendered = "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
             # Skip downstream agent calls by clearing intent if you want
             # state.intent = "smalltalk"
+            self.logger.log(
+                level="INFO",
+                event="clarification_needed",
+                session_id=self._session_id or "default",
+                intent=state.intent,
+            )
         return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
@@ -334,19 +384,63 @@ class Orchestrator:
         # --- NEW: Financial data flow
         if state.intent == "financial_lookup":
             raw_response = self.retriever_financials(state.symbol)
+
+            self.logger.log(
+                level="INFO",
+                event="financial_retrieved",
+                session_id=self._session_id or "default",
+                intent=state.intent,
+                entity=state.symbol,
+                meta={"raw_response": raw_response},
+            )
+
             if isinstance(raw_response, dict):
                 state.docs = [raw_response]  # wrap single JSON into list
+
+                # --- Save to Cosmos DB ---
+                for doc in state.docs:
+                    doc["symbol"] = state.symbol
+                self.storage.save_to_container(state.docs, "financials", False)
+
             else:
                 state.docs = []
             return state
 
-        # --- Existing news/advisory flow
+        # --- News/advisory flow ---
         if state.intent in {"news_lookup", "advisory_query", "summarize"}:
             raw_response = self.retriever_search(
                 state.entity, state.since_days, limit=None
             )
+
             if isinstance(raw_response, dict) and "results" in raw_response:
-                state.docs = raw_response["results"]
+                results = raw_response["results"]
+
+                # Extract and attach
+                state.docs = results.get("articles", [])
+                profiles = results.get("profiles", [])
+
+                # --- Save profiles to Cosmos DB ---
+                if profiles:
+                    try:
+                        self.storage.save_to_container(profiles, "hnwi")
+                        self.logger.log(
+                            level="DEBUG",
+                            event="profiles_saved",
+                            session_id=self._session_id or "default",
+                            intent=state.intent,
+                            entity=state.entity,
+                            meta={"saved_count": len(profiles)},
+                        )
+                    except Exception as e:
+                        self.logger.log(
+                            level="ERROR",
+                            event="profile_save_failed",
+                            session_id=self._session_id or "default",
+                            intent=state.intent,
+                            entity=state.entity,
+                            error=str(e),
+                        )
+
             elif isinstance(raw_response, list):
                 state.docs = raw_response
             else:
@@ -356,50 +450,45 @@ class Orchestrator:
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
-        # Debug: entry point
-        # print(f"[DEBUG] _n_summarize called for entity='{state.entity}' with {len(state.docs) if state.docs else 0} docs")
-
-        # Guard clause
         if not state.entity or not state.docs:
-            # print("[DEBUG] Skipping summarization because entity or docs are missing")
             return state
 
         max_bullets = self.cfg["defaults"]["max_bullets"]
 
-        # 1️⃣ Summarize only unsummarized articles
+        # Extract articles safely
         if isinstance(state.docs, dict):
             articles = state.docs.get("articles", [])
         elif isinstance(state.docs, list):
             articles = state.docs
         else:
             articles = []
-        # safely extract only articles
-        docs_to_summarize = [
-            d
-            for d in articles
-            if isinstance(d, dict)
-            and not d.get("summary")
-            and "content" in d
-            and "publish_date" in d
-        ]
 
-        # print(f"[DEBUG] Found {len(docs_to_summarize)} docs that need summarizing")
+        docs_to_summarize = []
+        final_articles = []
 
+        for d in articles:
+            if not isinstance(d, dict) or "content" not in d or "publish_date" not in d:
+                continue
+
+            # Check Cosmos DB first
+            stored_article = self.storage.get_existing_or_none("articles", d)
+            if stored_article:
+                final_articles.append(stored_article)
+            else:
+                docs_to_summarize.append(d)
+
+        # Summarize new articles
         if docs_to_summarize:
             try:
                 summarized = self.summarizer_summarize(
                     docs_to_summarize, max_bullets=max_bullets
                 )
-                # print("[DEBUG] Summarizer raw response:", summarized)
-
-                # Safely extract summaries
                 new_summaries = (
                     summarized.get("result", [])
                     if isinstance(summarized, dict)
                     else summarized
                 )
 
-                # Validate summarizer output
                 if not isinstance(new_summaries, list):
                     print(
                         "[ERROR] Summarizer returned unexpected format:",
@@ -407,25 +496,40 @@ class Orchestrator:
                     )
                     return state
 
-                # Attach summaries back to the original docs
                 for d, s in zip(docs_to_summarize, new_summaries):
                     summary_text = s.get("summary", s) if isinstance(s, dict) else s
                     d["summary"] = summary_text
-                    # print(f"[DEBUG] Attached summary to doc '{d.get('title', 'Untitled')}': {summary_text}")
+                    final_articles.append(d)
 
-                # Save only the newly summarized articles
+                # Save only newly summarized articles
                 self.storage.save_to_container(docs_to_summarize, "articles")
-                # print(f"[DEBUG] Saved {len(docs_to_summarize)} summarized docs to Cosmos DB")
+                self.logger.log(
+                    level="DEBUG",
+                    event="articles_saved",
+                    session_id=self._session_id or "default",
+                    intent="summarize",
+                    entity=state.entity,
+                    meta={"saved_count": len(docs_to_summarize)},
+                )
 
             except Exception as e:
-                print("[ERROR] Summarization step failed:", str(e))
+                self.logger.log(
+                    level="ERROR",
+                    event="summarization_failed",
+                    session_id=self._session_id or "default",
+                    intent="summarize",
+                    error=str(e),
+                )
 
-        else:
-            print("[DEBUG] All documents already summarized. Skipping summarizer.")
-
-        # 2️⃣ Include all articles in state.summary
-        state.summary = articles.copy()
-        print(f"[DEBUG] Final state.summary contains {len(state.summary)} docs")
+        state.summary = final_articles
+        self.logger.log(
+            level="INFO",
+            event="summarization_completed",
+            session_id=self._session_id or "default",
+            intent="summarize",
+            entity=state.entity,
+            meta={"summarized_count": len(docs_to_summarize)},
+        )
 
         return state
 
@@ -434,6 +538,14 @@ class Orchestrator:
             return state
         try:
             state.signals = self.advisory_extract(state.summary)
+            self.logger.log(
+                level="INFO",
+                event="advisory_extracted",
+                session_id=self._session_id or "default",
+                intent="advisory_query",
+                entity=state.entity,
+                meta={"signals_count": len(state.signals)},
+            )
         except MCPToolError as e:
             state.signals = [
                 {
@@ -443,6 +555,14 @@ class Orchestrator:
                     "error": str(e),
                 }
             ]
+            self.logger.log(
+                level="ERROR",
+                event="advisory_extraction_failed",
+                session_id=self._session_id or "default",
+                intent="advisory_query",
+                entity=state.entity,
+                error=str(e),
+            )
         return state
 
     def _n_render(self, state: GraphState) -> GraphState:
@@ -475,6 +595,14 @@ class Orchestrator:
         }
 
         state.rendered = render_chat(result)
+        self.logger.log(
+            level="INFO",
+            event="render_completed",
+            session_id=self._session_id or "default",
+            intent=state.intent,
+            entity=state.entity,
+            meta={"bullets_count": len(bullets), "citations_count": len(citations)},
+        )
         return state
 
     def welcome(self, session_id: str = "default") -> Dict[str, Any]:
@@ -544,16 +672,14 @@ class Orchestrator:
         if not rendered:
             bullets = summary.get("bullets", [])
             citations = summary.get("citations", [])
-            rendered = render_chat(
-                {
-                    "entity": entity,
-                    "since_days": since_days,
-                    "bullets": bullets,
-                    "citations": citations,
-                    "signals": signals,
-                    "confidence": summary.get("confidence"),
-                }
-            )
+            rendered = {
+                "entity": entity,
+                "since_days": since_days,
+                "bullets": bullets,
+                "citations": citations,
+                "signals": signals,
+                "confidence": summary.get("confidence"),
+            }
 
         return {
             "text": rendered,

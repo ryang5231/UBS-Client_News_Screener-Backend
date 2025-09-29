@@ -47,13 +47,19 @@ def fetch_financials_cmd(params):
 
     try:
         data = fetch_financials(symbol)  # call your Alpha Vantage logic
+        if data is None:
+            data = {}  # fallback to empty dict
     except Exception as e:
         return {"error": f"financial fetch failed: {str(e)}"}
 
     return {
-        "symbol": symbol,
-        "data": data,
-        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "results": [
+            {
+                "symbol": symbol,
+                "data": data,
+                "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ]
     }
 
 
