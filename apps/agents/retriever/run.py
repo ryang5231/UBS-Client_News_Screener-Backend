@@ -2,36 +2,49 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import sys
 import time
-import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypedDict
 
 from agents.retriever import config as ingest_config
 from agents.retriever.fetch.fetch_article import fetch_and_parse
 from agents.retriever.nlp.person_filter import is_relevant_person_mention
 from agents.retriever.sources import bing_news, google_news, wiki_profile
-from agents.retriever.store.csv_sink import write_csv
-from agents.retriever.store.excel_sink import write_excel_by_person
-from agents.retriever.store.json_sink import write_json, write_jsonl
-from agents.retriever.store.sqlite_sink import SQLiteSink
+
+# from agents.retriever.store.csv_sink import write_csv
+# from agents.retriever.store.excel_sink import write_excel_by_person
+# from agents.retriever.store.json_sink import write_json, write_jsonl
+# from agents.retriever.store.sqlite_sink import SQLiteSink
 from dateutil import parser as dtp
 
-__all__ = ["run_retriever"]
+__all__ = ["run_ingestion"]
 
-# -------------------------
-# Logging
-# -------------------------
-logger = logging.getLogger(__name__)
-# run_retriever param: debug=True, controls debug mode
-logging.basicConfig(level=logging.INFO)
-logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+# def test_financials_to_file():
+#     """Fetch financial data and save it as a JSON file for inspection."""
+#     symbol = "AAPL"  # Example: Apple
+#     try:
+#         # Fetch the data
+#         data = fetch_financials(symbol)
+
+#         # Save the raw JSON to a file
+#         output_path = "financials_output.json"
+#         with open(output_path, "w") as f:
+#             json.dump(data, f, indent=2)
+
+#         print(f"Financial data saved to {output_path}")
+
+#     except Exception as e:
+#         print(f"Error fetching financials: {e}")
 
 
-# -------------------------
-# Utilities
-# -------------------------
+# ---------------------- Utilities ----------------------
 def sha1(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8")).hexdigest()
+
+
+class IngestionResult(TypedDict):
+    articles: List[Dict[str, Any]]
+    profiles: List[Dict[str, Any]]
 
 
 def normalize_people(s: str) -> List[str]:
@@ -46,10 +59,8 @@ def _sort_key_publish_date(rec: Dict):
         return dtp.parse("1900-01-01T00:00:00Z")
 
 
-# -------------------------
-# Main Ingestion
-# -------------------------
-def run_retriever(
+# ---------------------- Main Ingestion ----------------------
+def run_ingestion(
     people: List[str],
     per_person_limit: int = ingest_config.MAX_PER_PERSON,
     delay_s: float = ingest_config.DEFAULT_DELAY_S,
@@ -63,15 +74,16 @@ def run_retriever(
     filter_mode: str = "balanced",
     source: str = "google",
     profile_json: Optional[str] = None,
-) -> List[Dict]:
+) -> IngestionResult:
     """
     Programmatic entry point. Returns a list[dict] of articles with fields:
       person, title, publish_date, url, source, content
     """
-    logger.setLevel(logging.DEBUG if debug else logging.INFO)
     seen = set()
     results: List[Dict] = []
-    db = SQLiteSink(sqlite_db) if sqlite_db else None
+    # articles: List[Dict] = []
+    profiles: List[Dict] = []
+    # db = SQLiteSink(sqlite_db) if sqlite_db else None
 
     for person in people:
         kept, dropped = 0, 0
@@ -82,14 +94,13 @@ def run_retriever(
         elif source == "bing":
             items = bing_news.query_person_feed(person, limit=per_person_limit)
         elif source == "profile":
-            items = []
             profile = wiki_profile.get_profile(person)
             if profile:
-                results.append({"person": person, **profile})
-                if out_json:
-                    write_json(out_json, [profile])
-                if profile_json:
-                    write_json(profile_json, [profile])
+                profiles.append({"person": person, **profile})
+                # if out_json:
+                #     write_json(out_json, [profile])
+                # if profile_json:
+                #     write_json(profile_json, [profile])
             continue
         elif source == "all":
             g_items = google_news.query_person_feed(person, limit=per_person_limit)
@@ -98,13 +109,14 @@ def run_retriever(
 
             profile = wiki_profile.get_profile(person)
             if profile:
-                items.append(profile)
-                if profile_json:
-                    write_json(profile_json, [profile])
+                profiles.append({"person": person, **profile})
+                # if profile_json:
+                #     write_json(profile_json, [profile])
         else:
             raise ValueError(f"Unsupported source: {source}")
 
-        logger.debug("[Retriever] RSS items for %s: %d", person, len(items))
+        if debug:
+            print(f"[DEBUG] RSS items for {person}: {len(items)}", file=sys.stderr)
 
         # ---- Process Each Item ----
         for idx, item in enumerate(items, 1):
@@ -112,7 +124,10 @@ def run_retriever(
             url = item.get("link") or item.get("id")
             if not url:
                 dropped += 1
-                logger.debug("[Retriever] (%s) item#%d: missing URL", person, idx)
+                if debug:
+                    print(
+                        f"[DEBUG] ({person}) item#{idx}: missing URL", file=sys.stderr
+                    )
                 continue
 
             # Resolve Bing redirect
@@ -122,7 +137,11 @@ def run_retriever(
                 qs = parse_qs(urlparse(url).query)
                 real = qs.get("url", [None])[0]
                 if real:
-                    logger.debug("[Retriever] (%s) resolved Bing redirect -> %s", person, real)
+                    if debug:
+                        print(
+                            f"[DEBUG] ({person}) resolved Bing redirect -> {real}",
+                            file=sys.stderr,
+                        )
                     url = real
 
             # Fetch and parse article
@@ -133,7 +152,11 @@ def run_retriever(
             )
             if not art or not art.get("content"):
                 dropped += 1
-                logger.debug("[Retriever] (%s) item#%d: fetch/parse failed -> %s", person, idx, url)
+                if debug:
+                    print(
+                        f"[DEBUG] ({person}) item#{idx}: fetch/parse failed -> {url}",
+                        file=sys.stderr,
+                    )
                 time.sleep(delay_s)
                 continue
 
@@ -152,7 +175,10 @@ def run_retriever(
             )
             if not passes:
                 dropped += 1
-                logger.debug("[Retriever] (%s) filtered: %s", person, (title or "")[:100])
+                if debug:
+                    print(
+                        f"[DEBUG] ({person}) filtered: {title[:100]}", file=sys.stderr
+                    )
                 time.sleep(delay_s)
                 continue
 
@@ -160,7 +186,8 @@ def run_retriever(
             key = sha1(f"{person}|{url}")
             if key in seen:
                 dropped += 1
-                logger.debug("[Retriever] (%s) dup -> %s", person, url)
+                if debug:
+                    print(f"[DEBUG] ({person}) dup -> {url}", file=sys.stderr)
                 time.sleep(delay_s)
                 continue
             seen.add(key)
@@ -177,128 +204,89 @@ def run_retriever(
             results.append(rec)
             kept += 1
 
-            if db:
-                db.upsert(rec)
+            # if db:
+            #     db.upsert(rec)
 
-            logger.debug("[Retriever] (%s) ✅ kept: %s", person, (title or "")[:100])
+            if debug:
+                print(f"[DEBUG] ({person}) ✅ kept: {title[:100]}", file=sys.stderr)
             time.sleep(delay_s)
 
-        logger.info("[Retriever] - SUMMARY %s: %d kept, %d dropped", person, kept, dropped)
+        if debug:
+            print(
+                f"[SUMMARY] {person}: {kept} kept, {dropped} dropped", file=sys.stderr
+            )
 
     # ---- Sort by date ----
     results.sort(key=_sort_key_publish_date, reverse=True)
 
     # ---- Output sinks ----
-    if out_csv:
-        write_csv(out_csv, results)
-    if out_json:
-        write_json(out_json, results)
-    if out_jsonl:
-        write_jsonl(out_jsonl, results)
-    if excel_path:
-        write_excel_by_person(excel_path, results)
+    # if out_csv:
+    #     write_csv(out_csv, results)
+    # if out_json:
+    #     write_json(out_json, results)
+    # if out_jsonl:
+    #     write_jsonl(out_jsonl, results)
+    # if excel_path:
+    #     write_excel_by_person(excel_path, results)
 
-    return results
+    return {"articles": results, "profiles": profiles}
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the CLI argument parser for the retriever."""
-    parser = argparse.ArgumentParser(description="HNWI News Retriever Pipeline")
 
-    # Core options
-    parser.add_argument(
-        "--people",
-        required=True,
-        type=str,
-        help="Comma-separated list of names",
+# ---------------------- CLI Wrapper ----------------------
+def main():
+    ap = argparse.ArgumentParser(description="HNWI News Ingestion Pipeline")
+    ap.add_argument(
+        "--people", required=True, type=str, help="Comma-separated list of names"
     )
-    parser.add_argument(
-        "--limit",
-        type=int,
-        default=ingest_config.MAX_PER_PERSON,
-        help="Max number of articles per person",
-    )
-    parser.add_argument(
-        "--delay",
-        type=float,
-        default=ingest_config.DEFAULT_DELAY_S,
-        help="Delay in seconds between requests",
-    )
-    parser.add_argument(
-        "--source",
-        choices=["google", "yahoo", "bing", "profile", "all"],
-        default="google",
-        help="News source backend to use",
-    )
-    parser.add_argument(
+    ap.add_argument("--limit", type=int, default=ingest_config.MAX_PER_PERSON)
+    ap.add_argument("--delay", type=float, default=ingest_config.DEFAULT_DELAY_S)
+    # ap.add_argument("--out", type=str, default=None, help="CSV file path")
+    # ap.add_argument(
+    #     "--json",
+    #     dest="json_path",
+    #     type=str,
+    #     default=None,
+    #     help="JSON file path (array)",
+    # )
+    # ap.add_argument(
+    #     "--jsonl",
+    #     dest="jsonl_path",
+    #     type=str,
+    #     default=None,
+    #     help="JSONL file path (one object per line)",
+    # )
+    # ap.add_argument("--sqlite", type=str, default=None, help="SQLite DB path")
+    # ap.add_argument(
+    #     "--excel",
+    #     dest="excel_path",
+    #     type=str,
+    #     default=None,
+    #     help="Excel .xlsx path (one sheet per person)",
+    # )
+    ap.add_argument("--no-filter", action="store_true", help="Disable relevance filter")
+    ap.add_argument("--debug", action="store_true", help="Debug logging")
+    ap.add_argument(
         "--filter-mode",
         choices=["strict", "balanced", "loose"],
         default="balanced",
         help="Relevance gate aggressiveness",
     )
-    parser.add_argument(
-        "--no-filter",
-        action="store_true",
-        help="Disable relevance filter",
+    ap.add_argument(
+        "--source",
+        choices=["google", "yahoo", "bing", "profile", "all"],
+        default="google",
+        help="News source backend to use",
     )
-    parser.add_argument(
-        "--debug",
-        action="store_true",
-        help="Enable debug logging",
-    )
-
-    # Output options
-    parser.add_argument(
-        "--out",
-        dest="out_csv",
-        type=str,
-        default=None,
-        help="CSV file path",
-    )
-    parser.add_argument(
-        "--json",
-        dest="out_json",
-        type=str,
-        default=None,
-        help="JSON file path (array format)",
-    )
-    parser.add_argument(
-        "--jsonl",
-        dest="out_jsonl",
-        type=str,
-        default=None,
-        help="JSONL file path (one object per line)",
-    )
-    parser.add_argument(
-        "--sqlite",
-        dest="sqlite_db",
-        type=str,
-        default=None,
-        help="SQLite DB path",
-    )
-    parser.add_argument(
-        "--excel",
-        dest="excel_path",
-        type=str,
-        default=None,
-        help="Excel .xlsx path (one sheet per person)",
-    )
-    parser.add_argument(
+    ap.add_argument(
         "--profile-json",
         type=str,
         default=None,
         help="JSON file path for profile data (for --source profile)",
     )
 
-    return parser
+    args = ap.parse_args()
 
-
-# -------------------------
-#  CLI Wrapper 
-# -------------------------
-def main():
-    args = build_parser().parse_args()
-
-    run_retriever(
+    run_ingestion(
         people=normalize_people(args.people),
         per_person_limit=args.limit,
         delay_s=args.delay,
@@ -316,4 +304,5 @@ def main():
 
 
 if __name__ == "__main__":
+    # test_financials_to_file()
     main()

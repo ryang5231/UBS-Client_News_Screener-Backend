@@ -4,7 +4,7 @@ import logging
 import os
 import ssl
 from datetime import datetime, timezone
-from typing import Dict
+from typing import Dict, List, Optional
 
 import aiohttp
 import certifi
@@ -22,7 +22,9 @@ load_dotenv()
 # Logging
 # -------------------------
 logging.basicConfig(level=logging.INFO)
-logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(
+    logging.WARNING
+)
 logger = logging.getLogger(__name__)
 
 
@@ -197,17 +199,18 @@ class OpenRouterAdvisoryModel:
 
 
 async def process_articles(
-    # TODO: Resolve the mypy error here
     advisor,
-    news_articles: list = [],
-    file_path: str = None,
+    news_articles: List[Dict] = [],
+    file_path: Optional[str] = None,
     max_words: int = 200,
 ):
     results = []
-    articles_by_hnwi = {}
+    articles_by_hnwi: Dict[str, List[Dict]] = {}
     logger.debug("[Advisory] Processing articles...")
     if file_path is None and len(news_articles) == 0:
-        logger.error("[Advisory] Article source not provided (no file path/Azure source)")
+        logger.error(
+            "[Advisory] Article source not provided (no file path/Azure source)"
+        )
         return
     else:
         if file_path is not None:
@@ -230,8 +233,9 @@ async def process_articles(
             ]
         )
 
-        logger.debug("[Advisory] Using %d articles on %s for advice...",
-                      len(articles), hnwi_name)
+        logger.debug(
+            "[Advisory] Using %d articles on %s for advice...", len(articles), hnwi_name
+        )
         summary_result = await advisor.extract_sentiments(
             combined_text, hnwi_name, max_words
         )
@@ -246,9 +250,11 @@ async def process_articles(
                 }
             )
         else:
-            logger.warning("[Advisory] Failed to use articles to advise on"
-                            " %s: %s",
-                            hnwi_name, summary_result.get('error'))
+            logger.warning(
+                "[Advisory] Failed to use articles to advise on %s: %s",
+                hnwi_name,
+                summary_result.get("error"),
+            )
 
     logger.debug("[Advisory] Finished processing articles.")
     return results

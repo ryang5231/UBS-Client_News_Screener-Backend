@@ -47,10 +47,15 @@ def _resolve_final_url(link: str, user_agent: str, timeout: int) -> tuple[str, s
                 logger.debug("[Retriever-Fetch] Resolve googlenewsdecoder -> %s", real)
                 return real, ""  # return just the URL, defer fetch
             else:
-                logger.debug("[Retriever-Fetch] Resolve decoder failed: %s", decoded.get('message'))
+                logger.debug(
+                    "[Retriever-Fetch] Resolve decoder failed: %s",
+                    decoded.get("message"),
+                )
                 pass
         except Exception as e:
-            logger.debug("[Retriever-Fetch] Resolve decoder exception: %s", e, exc_info=True)
+            logger.debug(
+                "[Retriever-Fetch] Resolve decoder exception: %s", e, exc_info=True
+            )
             pass
 
         # 2) Fallback: ?url= param if present
@@ -184,10 +189,17 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
                     real = og_url["content"]
 
                 if not real or "msn.com" in real:
-                    logger.debug("[Retriever-Fetch] WARN msn - dropping MSN-only wrapper: %s", final_url)
+                    logger.debug(
+                        "[Retriever-Fetch] WARN msn - dropping MSN-only wrapper: %s",
+                        final_url,
+                    )
                     return None
         except requests.HTTPError as e:
-            logger.debug("[Retriever-Fetch] HTTPError %d for %s", e.response.status_code, final_url)
+            logger.debug(
+                "[Retriever-Fetch] HTTPError %d for %s",
+                e.response.status_code,
+                final_url,
+            )
         except requests.RequestException as e:
             logger.debug("[Retriever-Fetch] RequestException: %s", e, exc_info=True)
 
@@ -201,7 +213,9 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
                     logger.debug("[Retriever-Fetch] AMP used %s (len=%d)", u2, len(h2))
                     break
             except Exception as e:
-                logger.debug("[Retriever-Fetch] AMP fail %s: %s", cand, e, exc_info=True)
+                logger.debug(
+                    "[Retriever-Fetch] AMP fail %s: %s", cand, e, exc_info=True
+                )
 
     # 3) Newspaper parse
     title, content, publish_date = "", "", ""
@@ -216,8 +230,11 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
         title = (art.title or "").strip()
         content = _clean_text(art.text or "")
         publish_date = _iso_utc(art.publish_date)
-        logger.debug("[Retriever-Fetch] Parse newspaper title='%s', len(content)=%d",
-                        title[:50], len(content))
+        logger.debug(
+            "[Retriever-Fetch] Parse newspaper title='%s', len(content)=%d",
+            title[:50],
+            len(content),
+        )
     except Exception as e:
         logger.debug("[Retriever-Fetch] Parse newspaper error: %s", e, exc_info=True)
 
@@ -228,7 +245,9 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
             content = r_content
             if len(title) < 5 and r_title:
                 title = r_title
-            logger.debug("[Retriever-Fetch] Parse readability used (len=%d)", len(content))
+            logger.debug(
+                "[Retriever-Fetch] Parse readability used (len=%d)", len(content)
+            )
 
     # 5) <p> join fallback
     if len(content) < 200 and html:
@@ -243,7 +262,9 @@ def fetch_and_parse(url: str, user_agent: str, timeout: int = 15, debug: bool = 
         joined = _clean_text("\n\n".join([t for t in paras if t]))
         if len(joined) > len(content):
             content = joined
-            logger.debug("[Retriever-Fetch] Parse <p> fallback used (len=%d)", len(content))
+            logger.debug(
+                "[Retriever-Fetch] Parse <p> fallback used (len=%d)", len(content)
+            )
 
     # Drop empty/invalid results
     if not title or title in ("Untitled", "MSN") or not content.strip():

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import logging
 import requests
 import yaml
+
 # Import our path utilities
 from common.paths import get_config_path
 
@@ -93,7 +94,9 @@ def clean_summary_text(summary_obj):
             parsed = json.loads(json_str)
             return parsed.get("summary_text", text)
         except Exception as e:
-            logger.debug("[Summ. MCP] Error cleaning summary text: %s", e, exc_info=True)
+            logger.debug(
+                "[Summ. MCP] Error cleaning summary text: %s", e, exc_info=True
+            )
             return text
     return text
 
@@ -110,20 +113,28 @@ def summarize(params):
         # ✅ Skip if summary already exists
         if "summary" in d and d["summary"].get("summary_text"):
             # Already summarized, just pass through unchanged
-            logger.debug("[Summ. MCP] Existing summary found for %s. Continuing...", d.get("title", "(untitled)"))
+            logger.debug(
+                "[Summ. MCP] Existing summary found for %s. Continuing...",
+                d.get("title", "(untitled)"),
+            )
             alr_summarized_count += 1
             new_docs.append(d)
             continue
 
-        title = d.get("title", "(untitled)")
-        content = d.get("content", "")
+        title = d.get("title") or d.get("person") or "(untitled)"
+        content = d.get("content") or ""
+
         try:
             summary_obj = summarize_article(
                 content, title
             )  # directly use the returned dict
         except Exception as e:
-            logger.debug("[Summ. MCP] Failed to generate summary for %s: %s",
-                          title, e, exc_info=True)
+            logger.debug(
+                "[Summ. MCP] Failed to generate summary for %s: %s",
+                title,
+                e,
+                exc_info=True,
+            )
             summary_obj = {
                 "summary_text": f"[error generating summary: {e}]",
                 "model_type": model_type,
@@ -138,8 +149,11 @@ def summarize(params):
         new_article["summary"] = summary_obj
         new_docs.append(new_article)
 
-    logger.debug("[Summ. MCP] Summarized %d articles, with %d having existing summaries.",\
-                  len(new_docs), alr_summarized_count)
+    logger.debug(
+        "[Summ. MCP] Summarized %d articles, with %d having existing summaries.",
+        len(new_docs),
+        alr_summarized_count,
+    )
     return {"result": new_docs}
 
 

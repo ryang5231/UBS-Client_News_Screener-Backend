@@ -2,33 +2,23 @@
 import json
 import sys
 from datetime import datetime, timezone
-import logging
+
 from agents.retriever import config as ingest_config
-from agents.retriever.run import normalize_people, run_retriever
-
-# -------------------------
-# Logging
-# -------------------------
-# Change to level=logging.DEBUG to see debug statements
-logging.basicConfig(level=logging.INFO)
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logger = logging.getLogger(__name__)
+from agents.retriever.fetch.fetch_financials import fetch_financials
+from agents.retriever.run import normalize_people, run_ingestion
 
 
-
-def retrieve(params):
+def retrieve_news(params):
     """
     Retrieve raw news articles or HNWI profiles for given people.
     """
-    logger.debug("[Retriever] retrieve() called with params:%s", params)
-
     people = normalize_people(params.get("people", ""))
-    source = params.get("source", "google")
+    source = params.get("source", "all")
     limit = params.get("limit", ingest_config.MAX_PER_PERSON)
     debug = params.get("debug", False)
 
     try:
-        results = run_retriever(
+        results = run_ingestion(
             people=people,
             per_person_limit=limit,
             delay_s=ingest_config.DEFAULT_DELAY_S,
@@ -36,29 +26,55 @@ def retrieve(params):
             debug=debug,
             no_filter=params.get("no_filter", False),
         )
-        logger.debug("[Retriever] run_retriever results:%s", results)
     except Exception as e:
-        logger.debug("[Retriever] retrieve() failed:%s", e, exc_info=True)
         return {"error": f"retrieval failed: {e}"}
 
     return {
         "results": results,
         "source": source,
-        "retrieved_at": datetime.now(timezone.utc).isoformat() + "Z",
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def fetch_financials_cmd(params):
+    """
+    Fetch financial data for a given stock symbol.
+    Example params: { "symbol": "AAPL" }
+    """
+    symbol = params.get("symbol")
+    if not symbol:
+        return {"error": "Missing required parameter: symbol"}
+
+    try:
+        data = fetch_financials(symbol)  # call your Alpha Vantage logic
+        if data is None:
+            data = {}  # fallback to empty dict
+    except Exception as e:
+        return {"error": f"financial fetch failed: {str(e)}"}
+
+    return {
+        "results": [
+            {
+                "symbol": symbol,
+                "data": data,
+                "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ]
     }
 
 
 DISPATCH = {
-    "retrieve": retrieve,
+    "retrieve_news": retrieve_news,
+    "fetch_financials": fetch_financials_cmd,
 }
 
 
 def main():
-    logger.debug("[Retriever] retriever_server started!")
+    # print("[DEBUG] retriever_server started!", file=sys.stderr)
     for line in sys.stdin:
         if not line.strip():
             continue
-        logger.debug("[Retriever] retriever received line:%s", line)
+        # print("[DEBUG] retriever received line:", line, file=sys.stderr)
         try:
             msg = json.loads(line)
             fn = DISPATCH.get(msg.get("method"))

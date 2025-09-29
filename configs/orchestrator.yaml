@@ -15,7 +15,8 @@ session_store:
 
 tools:
   retriever:
-    search: "retrieve"
+    news_search: "retrieve_news"
+    financial_search: "fetch_financials"
   summarizer:
     summarize: "summarize"
     model: "deepseek/deepseek-chat-v3.1:free"
@@ -26,5 +27,6 @@ ui:
   welcome_message: "Hi! I’m your advisor assistant. Ask me for recent news, interests, or summaries about a client or public figure."
   quick_suggestions:
     - "recent news about Elon Musk"
+    - "financials for AAPL"
     - "interests about Jensen Huang"
     - "summarize latest on Nvidia"

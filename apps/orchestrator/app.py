@@ -1,34 +1,27 @@
 import argparse
 import json
+import logging
 import os
 import re
 import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-import logging
+from typing import Any, Dict, List, Optional, Union
 
 import yaml
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
-
-from apps.orchestrator.llm import LLMError, build_llm
-from apps.orchestrator.mcp_client import MCPRegistry, MCPToolError
-from apps.orchestrator.mcp_storage import StorageMCP
-from apps.orchestrator.session_store import SessionStore, build_store
+from orchestrator.llm import LLMError, build_llm
+from orchestrator.mcp_client import MCPRegistry, MCPToolError
+from orchestrator.mcp_logger import LoggerMCP
+from orchestrator.mcp_storage import StorageMCP
+from orchestrator.session_store import SessionStore, build_store
 from apps.common.paths import ensure_apps_in_path, get_config_path
+
 
 ensure_apps_in_path()
 
 load_dotenv()
-
-# -------------------------
-# Logging
-# -------------------------
-logging.basicConfig(level=logging.INFO)
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
-logger = logging.getLogger(__name__)
 
 
 def load_yaml(path: str | Path) -> dict:
@@ -38,14 +31,14 @@ def load_yaml(path: str | Path) -> dict:
 
 INTENT_SYSTEM = """You are the intent router for an advisor chatbot.
 Return VALID JSON ONLY:
-{"intent":"news_lookup|advisory_query|summarize|smalltalk|admin",
- "slots":{"entity":"<string or empty>","time_window":{"since_days":7}},
+{"intent":"news_lookup|financial_lookup|advisory_query|summarize|smalltalk|admin",
+ "slots":{"entity":"<string or empty>", "symbol":"<string or empty>", "time_window":{"since_days":7}},
  "needs_clarification": false}
 Rules:
 - "recent news about X" => news_lookup (entity=X).
+- "financials for SYMBOL" => financial_lookup (symbol=SYMBOL).
+- "EBITDA/cash flow for SYMBOL" => financial_lookup (symbol=SYMBOL).
 - "interests/opportunities/reinvestment" => advisory_query.
-- "summarize ..." => summarize.
-- If entity missing, entity="" and needs_clarification=true.
 - Default since_days=7 unless specified.
 """
 
@@ -56,6 +49,18 @@ def llm_route(llm, user_text: str) -> dict:
 
 def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
     text = user_text.lower()
+
+    # NEW: Detect financial intent
+    if "financials for" in text or "ebitda" in text or "cash flow" in text:
+        m = re.search(r"for ([A-Za-z0-9 .,'-]+)", user_text, re.IGNORECASE)
+        symbol = m.group(1).strip().upper() if m else ""
+        return {
+            "intent": "financial_lookup",
+            "slots": {"symbol": symbol, "entity": "", "time_window": {"since_days": 7}},
+            "needs_clarification": symbol == "",
+        }
+
+    # Existing news flow
     for intent in routes_cfg.get("intents", []):
         if any(p in text for p in intent.get("patterns", [])):
             m = re.search(r"about ([A-Za-z0-9 .,'-]+)\??", user_text, re.IGNORECASE)
@@ -65,6 +70,7 @@ def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
                 "slots": {"entity": entity, "time_window": {"since_days": 7}},
                 "needs_clarification": entity == "",
             }
+
     return {
         "intent": "smalltalk",
         "slots": {"entity": "", "time_window": {"since_days": 7}},
@@ -90,8 +96,9 @@ class GraphState:
     text: str
     intent: str = ""
     entity: str = ""
+    symbol: str = ""
     since_days: int = 7
-    docs: List[Dict[str, Any]] = field(default_factory=list)
+    docs: Union[Dict[str, Any], List[Dict[str, Any]]] = field(default_factory=dict)
     summary: list[dict[str, Any]] = field(default_factory=list)
     signals: List[Dict[str, Any]] = field(default_factory=list)
     meta: Dict[str, Any] = field(default_factory=dict)
@@ -180,8 +187,13 @@ class Orchestrator:
         # container name
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
-        # MCP registry - use dynamic path resolution
-        app_cwd = self._resolve_apps_cwd()
+        # --- Logger setup ---
+        self.logger = LoggerMCP(
+            storage=self.storage, container="logs", level=logging.INFO
+        )
+
+        # MCP registry
+        app_cwd = os.getenv("APP_CWD")
         self.registry = MCPRegistry()
         for name, s in mcp_cfg.get("servers", {}).items():
             if not s.get("enabled", True):
@@ -196,8 +208,18 @@ class Orchestrator:
             try:
                 self.llm = build_llm(llm_cfg)
             except Exception as e:
-                logger.warning("[Orch-Router] LLM unavailable: %s (fallback to regex)",
-                             e, exc_info=True)
+                self.logger.log(
+                    level="WARNING",
+                    event="llm_unavailable",
+                    session_id=self._session_id or "default",
+                    intent="fallback",
+                    entity=None,  # or specify relevant entity if you have one
+                    meta={
+                        "message": "[Orch-Router] LLM unavailable, fallback to regex",
+                        "exception": str(e)[:200],  # optional: truncate if too long
+                    },
+                    exc_info=True,
+                )
 
         # Session store (memory default; Redis if configured)
         ss_cfg = self.cfg.get("session_store") or {}
@@ -252,21 +274,76 @@ class Orchestrator:
     def retriever_search(
         self, entity: str, since_days: int, limit: Optional[int] = None
     ):
-        method = self.cfg["tools"]["retriever"]["search"]
+        method = self.cfg["tools"]["retriever"]["news_search"]
+        print(self.cfg["tools"]["retriever"])
 
         # FIX: Map orchestrator params -> retriever params
         params = {
             "people": entity,
-            "source": "google",  # default, or make this configurable later
+            "source": "all",  # default, or make this configurable later
             "limit": limit or 3,
             "debug": True,
         }
 
-        logger.debug("[Orch] retriever_search sending params: %s", params)
-
         result = self.registry.call("retriever", method, params)
-        logger.debug("[Orch] retriever_search received: %s", result)
+        self.logger.log(
+            level="INFO",
+            event="news_retrieved",
+            session_id=self._session_id or "default",
+            intent="news_lookup",
+            entity=entity,
+            meta={"result_preview": str(result)[:200]},
+        )
+
         return result
+
+    def retriever_financials(self, symbol: str):
+        """
+        Call retriever to fetch financial data like EBITDA, cash flow, etc.
+        This sends the request to the retriever MCP server and returns structured JSON.
+        """
+        # Validate symbol
+        if not symbol or not symbol.strip():
+            raise ValueError("Stock symbol cannot be empty.")
+
+        # Dynamically load method name from config (or fallback)
+        method = self.cfg["tools"]["retriever"]["financial_search"]
+
+        params = {"symbol": symbol.upper().strip()}
+
+        try:
+            result = self.registry.call("retriever", method, params)
+            self.logger.log(
+                level="INFO",
+                event="financial_retrieved",
+                session_id=self._session_id or "default",
+                intent="financial_lookup",
+                entity=symbol.upper(),
+                meta={"result_preview": str(result)[:200]},
+            )
+
+            # Validate response structure
+            if not isinstance(result, dict):
+                raise RuntimeError(
+                    f"Unexpected response type from retriever: {type(result)}"
+                )
+            if "results" not in result:
+                raise RuntimeError(
+                    f"Retriever did not return expected 'results' key: {result}"
+                )
+
+            return result
+
+        except Exception as e:
+            self.logger.log(
+                level="ERROR",
+                event="financial_retrieval_failed",
+                session_id=self._session_id or "default",
+                intent="financial_lookup",
+                entity=symbol.upper(),
+                error=str(e),
+            )
+            return {"error": str(e), "symbol": symbol.upper()}
 
     def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
         method = self.cfg["tools"]["summarizer"]["summarize"]
@@ -285,13 +362,41 @@ class Orchestrator:
             try:
                 routed = llm_route(self.llm, state.text)
             except LLMError as e:
-                logger.error("[Orch-route] %s", e,exc_info=True)
+                self.logger.log(
+                    level="ERROR",
+                    event="route_llm_failed",
+                    session_id=self._session_id or "default",
+                    user_input=state.text,
+                    error=str(e),
+                )
         if not routed:
             routed = route_intent_regex(state.text, self.routes_cfg)
 
+        self.logger.log(
+            level="INFO",
+            event="route_completed",
+            session_id=self._session_id or "default",
+            user_input=state.text,
+            intent=routed.get("intent"),
+            entity=routed.get("slots", {}).get("entity"),
+        )
+
+        print(f"[DEBUG] Routed intent: {routed}")  # DEBUG
+
         state.intent = routed.get("intent", "smalltalk")
         slots = routed.get("slots", {})
+
+        # Entity (news flow)
         state.entity = (slots.get("entity") or "").strip()
+
+        # Financial symbol
+        if state.intent == "financial_lookup":
+            # If no slot extraction, fallback: use last word in query
+            state.symbol = (
+                slots.get("symbol", "").strip() or state.text.split()[-1].upper()
+            )
+            print(f"[DEBUG] Detected symbol: {state.symbol}")
+
         state.since_days = int(
             slots.get("time_window", {}).get(
                 "since_days", self.cfg["defaults"]["time_window_days"]
@@ -299,10 +404,12 @@ class Orchestrator:
         )
         state.meta["needs_clarification"] = routed.get("needs_clarification", False)
 
+        # Memory fallback
         mem_entity = self._session_mem.get("entity")
         if not state.entity and mem_entity:
             state.entity = mem_entity
             state.meta["used_memory_entity"] = True
+
         return state
 
     def _n_clarify_entity(self, state: GraphState) -> GraphState:
@@ -312,108 +419,198 @@ class Orchestrator:
             state.rendered = "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
             # Skip downstream agent calls by clearing intent if you want
             # state.intent = "smalltalk"
+            self.logger.log(
+                level="INFO",
+                event="clarification_needed",
+                session_id=self._session_id or "default",
+                intent=state.intent,
+            )
         return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
-        logger.debug("[Orch-retr.] Calling retriever_search with entity='%s' since_days=%d",
-                      state.entity, state.since_days)
-
-        # Skip retrieval if no entity
-        if (
-            state.intent not in {"news_lookup", "advisory_query", "summarize"}
-            or not state.entity
-        ):
-            logger.debug("[Orch-retr.] Skipping retrieval because intent or entity is missing")
+        if not state.intent or not (state.entity or state.symbol):
             return state
 
-        # Call retriever
-        raw_response = self.retriever_search(state.entity, state.since_days, limit=None)
-        logger.debug("[Orch-retr.] Raw retriever_search response:%s", raw_response)
+        # --- NEW: Financial data flow
+        if state.intent == "financial_lookup":
+            raw_response = self.retriever_financials(state.symbol)
 
-        # Extract actual docs list
-        if isinstance(raw_response, dict) and "results" in raw_response:
-            state.docs = raw_response["results"]
-            logger.debug("[Orch-retr.] Extracted %d docs from retriever", len(state.docs))
-        elif isinstance(raw_response, list):
-            state.docs = raw_response
-            logger.debug("[Orch-retr.] Directly received %d docs from retriever", len(state.docs))
-        else:
-            logger.debug("[Orch-retr.] retriever_search returned NOT A LIST items")
-            state.docs = []
+            self.logger.log(
+                level="INFO",
+                event="financial_retrieved",
+                session_id=self._session_id or "default",
+                intent=state.intent,
+                entity=state.symbol,
+                meta={"raw_response": raw_response},
+            )
+
+            if isinstance(raw_response, dict):
+                state.docs = [raw_response]  # wrap single JSON into list
+
+                # --- Save to Cosmos DB ---
+                for doc in state.docs:
+                    doc["symbol"] = state.symbol
+                self.storage.save_to_container(state.docs, "financials", False)
+
+            else:
+                state.docs = []
+            return state
+
+        # --- News/advisory flow ---
+        if state.intent in {"news_lookup", "advisory_query", "summarize"}:
+            raw_response = self.retriever_search(
+                state.entity, state.since_days, limit=None
+            )
+
+            if isinstance(raw_response, dict) and "results" in raw_response:
+                results = raw_response["results"]
+
+                # Extract and attach
+                state.docs = results.get("articles", [])
+                profiles = results.get("profiles", [])
+
+                # --- Save profiles to Cosmos DB ---
+                if profiles:
+                    try:
+                        self.storage.save_to_container(profiles, "hnwi")
+                        self.logger.log(
+                            level="DEBUG",
+                            event="profiles_saved",
+                            session_id=self._session_id or "default",
+                            intent=state.intent,
+                            entity=state.entity,
+                            meta={"saved_count": len(profiles)},
+                        )
+                    except Exception as e:
+                        self.logger.log(
+                            level="ERROR",
+                            event="profile_save_failed",
+                            session_id=self._session_id or "default",
+                            intent=state.intent,
+                            entity=state.entity,
+                            error=str(e),
+                        )
+
+            elif isinstance(raw_response, list):
+                state.docs = raw_response
+            else:
+                state.docs = []
+            return state
 
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
-        # Debug: entry point
-        logger.debug("[Orch-summ.] called for entity='%s' with %d docs", 
-                    state.entity, len(state.docs) if state.docs else 0)
-
-        # Guard clause
         if not state.entity or not state.docs:
-            logger.debug("[Orch-summ.] Skipped: entity or docs are missing")
             return state
 
         max_bullets = self.cfg["defaults"]["max_bullets"]
 
-        # 1️⃣ Summarize only unsummarized articles
-        docs_to_summarize = [d for d in state.docs if not d.get("summary")]
-        logger.debug("[Orch-summ.] Found %d docs that need summarizing",
-                      len(docs_to_summarize))
+        # Extract articles safely
+        if isinstance(state.docs, dict):
+            articles = state.docs.get("articles", [])
+        elif isinstance(state.docs, list):
+            articles = state.docs
+        else:
+            articles = []
 
+        docs_to_summarize = []
+        final_articles = []
+
+        for d in articles:
+            if not isinstance(d, dict) or "content" not in d or "publish_date" not in d:
+                continue
+
+            # Check Cosmos DB first
+            stored_article = self.storage.get_existing_or_none("articles", d)
+            if stored_article:
+                final_articles.append(stored_article)
+            else:
+                docs_to_summarize.append(d)
+
+        # Summarize new articles
         if docs_to_summarize:
             try:
                 summarized = self.summarizer_summarize(
                     docs_to_summarize, max_bullets=max_bullets
                 )
-                logger.debug("[Orch-summ.] Summarizer raw response:%s", summarized)
-
-                # Safely extract summaries
                 new_summaries = (
                     summarized.get("result", [])
                     if isinstance(summarized, dict)
                     else summarized
                 )
 
-                # Validate summarizer output
                 if not isinstance(new_summaries, list):
-                    logger.error("[Orch-summ.] Summarizer returned unexpected format:%s",
-                        type(new_summaries)
+                    self.logger.log(
+                        level="ERROR",
+                        event="summarizer_unexpected_format",
+                        session_id=self._session_id or "default",
+                        intent="summarization",
+                        entity=None,  # replace with relevant entity if available
+                        meta={
+                            "message": "[Orch-summ.] Summarizer returned unexpected format",
+                            "returned_type": str(type(new_summaries)),
+                        },
                     )
+
                     return state
 
-                # Attach summaries back to the original docs
                 for d, s in zip(docs_to_summarize, new_summaries):
                     summary_text = s.get("summary", s) if isinstance(s, dict) else s
                     d["summary"] = summary_text
-                    logger.debug("[Orch-summ.] Attached summary to doc '%s': %s",
-                                  d.get('title', 'Untitled'), summary_text)
+                    final_articles.append(d)
 
-                # Save only the newly summarized articles
+                # Save only newly summarized articles
                 self.storage.save_to_container(docs_to_summarize, "articles")
-                logger.debug("[Orch-summ.] Saved %d summarized docs to Cosmos DB",
-                             len(docs_to_summarize))
+                self.logger.log(
+                    level="DEBUG",
+                    event="articles_saved",
+                    session_id=self._session_id or "default",
+                    intent="summarize",
+                    entity=state.entity,
+                    meta={"saved_count": len(docs_to_summarize)},
+                )
 
             except Exception as e:
-                logger.error("[Orch-summ.] Summarization step failed:%s", str(e))
+                self.logger.log(
+                    level="ERROR",
+                    event="summarization_failed",
+                    session_id=self._session_id or "default",
+                    intent="summarize",
+                    error=str(e),
+                )
 
-        else:
-            logger.info("[Orch-summ.] All documents already summarized. Skipping...")
-
-        # 2️⃣ Include all articles in state.summary
-        state.summary = state.docs.copy()
-        logger.debug("[Orch-summ.] Final state.summary contains %d docs", len(state.summary))
+        state.summary = final_articles
+        self.logger.log(
+            level="INFO",
+            event="summarization_completed",
+            session_id=self._session_id or "default",
+            intent="summarize",
+            entity=state.entity,
+            meta={"summarized_count": len(docs_to_summarize)},
+        )
 
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
-        logger.debug("[Orch-advi] Advisory called")
-        if not state.entity or not state.summary:
-            logger.debug("[Orch-advi] No entity or summary found, returning...")
-            return state
+        self.logger.log(
+            level="DEBUG",
+            event="no_entity_or_summary",
+            session_id=self._session_id or "default",
+            intent="advisory_query",
+            entity=state.entity,
+            meta={"message": "[Orch-advi] No entity or summary found, returning..."},
+        )
         try:
             state.signals = self.advisory_extract(state.summary)
+            self.logger.log(
+                level="INFO",
+                event="advisory_extracted",
+                session_id=self._session_id or "default",
+                intent="advisory_query",
+                entity=state.entity,
+                meta={"signals_count": len(state.signals)},
+            )
         except MCPToolError as e:
-            logger.error("[Orch-advi] MCPToolError: %s", str(e))
             state.signals = [
                 {
                     "kind": "INTEREST",
@@ -422,13 +619,20 @@ class Orchestrator:
                     "error": str(e),
                 }
             ]
+            self.logger.log(
+                level="ERROR",
+                event="advisory_extraction_failed",
+                session_id=self._session_id or "default",
+                intent="advisory_query",
+                entity=state.entity,
+                error=str(e),
+            )
         return state
 
     def _n_render(self, state: GraphState) -> GraphState:
         bullets, citations = [], []
 
         if isinstance(state.summary, list):
-            logger.debug("[Orch-rend] Extracting summary list...")
             for a in state.summary:
                 s = a.get("summary", {})
                 if s:
@@ -441,7 +645,6 @@ class Orchestrator:
                         }
                     )
         elif isinstance(state.summary, dict):
-            logger.debug("[Orch-rend] Extracting summary dict...")
             bullets = state.summary.get("bullets", [])
             citations = state.summary.get("citations", [])
 
@@ -455,14 +658,20 @@ class Orchestrator:
             "confidence": None,  # could compute avg confidence if available
         }
 
-        logger.debug("[Orch-rend] Rendering chat with %s", result)
         state.rendered = render_chat(result)
+        self.logger.log(
+            level="INFO",
+            event="render_completed",
+            session_id=self._session_id or "default",
+            intent=state.intent,
+            entity=state.entity,
+            meta={"bullets_count": len(bullets), "citations_count": len(citations)},
+        )
         return state
 
     def welcome(self, session_id: str = "default") -> Dict[str, Any]:
         # initialize an empty session if not present
         mem = self.sessions.get(session_id) or {}
-        logger.debug("[Orch-welc] Setting session %s", session_id)
         self.sessions.set(session_id, mem, ttl_seconds=self._ttl)
 
         text = render_welcome(self.cfg)
@@ -527,16 +736,14 @@ class Orchestrator:
         if not rendered:
             bullets = summary.get("bullets", [])
             citations = summary.get("citations", [])
-            rendered = render_chat(
-                {
-                    "entity": entity,
-                    "since_days": since_days,
-                    "bullets": bullets,
-                    "citations": citations,
-                    "signals": signals,
-                    "confidence": summary.get("confidence"),
-                }
-            )
+            rendered = {
+                "entity": entity,
+                "since_days": since_days,
+                "bullets": bullets,
+                "citations": citations,
+                "signals": signals,
+                "confidence": summary.get("confidence"),
+            }
 
         return {
             "text": rendered,
@@ -552,7 +759,6 @@ class Orchestrator:
                 "session_id": session_id,
             },
         }
-
 
 
 def main():
