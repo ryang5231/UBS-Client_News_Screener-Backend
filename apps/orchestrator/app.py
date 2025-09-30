@@ -114,6 +114,34 @@ def render_chat(result: dict) -> str:
     confidence = result.get("confidence", None)
     since_days = result.get("since_days", 7)
 
+    if intent == "financial_lookup":
+        fin = result.get("financials", {})
+
+        # if no financials, use mock fallback
+        if not fin:
+            fin = {
+                "fiscal_year": "2024-09-30",
+                "revenue": 391035000000,
+                "net_income": 93736000000,
+                "total_assets": 364980000000,
+            }
+            result["symbol"] = "MOCK AAPL"
+
+        symbol = result.get("symbol", "UNKNOWN")
+        fy = fin.get("fiscal_year", "N/A")
+        rev = fin.get("revenue")
+        ni = fin.get("net_income")
+        ta = fin.get("total_assets")
+
+        rev_str = f"${rev / 1e9:.0f}B" if isinstance(rev, (int, float)) else rev
+        ni_str = f"${ni / 1e9:.1f}B" if isinstance(ni, (int, float)) else ni
+        ta_str = f"${ta / 1e9:.0f}B" if isinstance(ta, (int, float)) else ta
+
+        return (
+            f"Financial data for {symbol} (fiscal year ending {fy}) has been saved.\n"
+            f"Key figures: Revenue {rev_str}, Net Income {ni_str}, Total Assets {ta_str}."
+        )
+
     if not entity or entity == "the subject":
         return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
 

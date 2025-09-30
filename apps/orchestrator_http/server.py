@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
+from fastapi.middleware.cors import CORSMiddleware
 
 from apps.common.paths import (
     CONFIG_DIR,
@@ -14,6 +15,17 @@ from orchestrator.app import Orchestrator, load_yaml  # noqa: E402
 
 app = FastAPI(title="Juskiwi Orchestrator")
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "https://ubs-fyp-frontend-cphgc2hafvgeepbh.southeastasia-01.azurewebsites.net",
+        "https://ubs-fyp-frontend2.azurewebsites.net",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 print(f"[INFO] Project root: {PROJECT_ROOT}")
 print(f"[INFO] Config directory: {CONFIG_DIR}")
 
