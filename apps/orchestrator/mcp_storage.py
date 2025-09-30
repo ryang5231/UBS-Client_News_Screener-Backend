@@ -1,15 +1,25 @@
+import hashlib
 import re
 import sys
-from uuid import uuid4
-import logging
+
 from azure.cosmos import CosmosClient, exceptions
 
-# -------------------------
-# Logging
-# -------------------------
-logging.basicConfig(level=logging.INFO)
-logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
-logger = logging.getLogger(__name__)
+CONTAINER_CONFIG = {
+    "articles": {
+        "id_fields": ["title", "url"],
+        "partition_key": "person",
+    },
+    "users": {
+        "id_fields": ["username", "email"],
+        "partition_key": "username",
+    },
+    "financials": {
+        "id_fields": ["symbol"],
+        "partition_key": "symbol",
+    },
+    "logs": {"id_fields": ["id"], "partition_key": "session_id"},
+    "hnwi": {"id_fields": ["person"], "partition_key": "person"},
+}
 
 
 class StorageMCP:
@@ -18,31 +28,114 @@ class StorageMCP:
         self.cosmos_client = CosmosClient(cosmos_url, cosmos_key)
         self.db = self.cosmos_client.get_database_client(db_name)
 
-    def _prepare_cosmos_doc(self, item: dict) -> dict:
+    def generate_id(self, value: str) -> str:
         """
-        Ensure the document has a valid 'id' and partition key before saving to CosmosDB.
+        Generate a deterministic ID based on the input string.
+        Replaces illegal Cosmos DB characters (#, ?, /, \\) with '-'.
         """
-        # 1. Ensure an 'id' exists
+        if not value:
+            raise ValueError("Cannot generate ID from empty value")
+
+        # Create a SHA256 hash of the input
+        hash_object = hashlib.sha256(value.encode("utf-8"))
+        id_str = hash_object.hexdigest()  # 64-character hex string
+
+        # Sanitize for Cosmos DB
+        id_str = re.sub(r"[#?/\\]", "-", id_str)
+        return id_str
+
+    def _prepare_cosmos_doc(self, item: dict, container_name: str) -> dict:
+        config = CONTAINER_CONFIG.get(container_name, {})
+        id_fields = config.get("id_fields", [])
+        partition_key_field = config.get("partition_key", "person")
+
+        # Ensure partition key exists
+        if partition_key_field not in item or not item[partition_key_field]:
+            item[partition_key_field] = "unknown"
+
+        # Generate deterministic ID
         if "id" not in item or not item["id"]:
-            item["id"] = str(uuid4())
+            id_base = "_".join(str(item.get(f, "")) for f in id_fields).strip()
+            item["id"] = self.generate_id(id_base)
 
-        # 2. Sanitize 'id' to remove illegal characters (#, ?, /, \)
+        # Sanitize ID
         item["id"] = re.sub(r"[#?/\\]", "-", str(item["id"]))
-
-        # 3. Ensure partition key exists — Cosmos container likely uses `/source`
-        if "source" not in item or not item["source"]:
-            item["source"] = "unknown"
 
         return item
 
-    def save_to_container(self, data, container_name: str):
+    def exists_in_cosmos(self, container_name: str, item: dict) -> bool:
+        """
+        Checks if an item already exists in Cosmos DB using the deterministic ID.
+        """
+        container = self.db.get_container_client(container_name)
+        clean_item = self._prepare_cosmos_doc(item, container_name)
+        # exists_in_cosmos
+        return self._is_duplicate(container, clean_item, container_name)
+
+    def get_existing_or_none(self, container_name: str, item: dict) -> dict | None:
+        container = self.db.get_container_client(container_name)
+        clean_item = self._prepare_cosmos_doc(item, container_name)
+
+        # Determine partition key dynamically
+        partition_key_field = CONTAINER_CONFIG.get(container_name, {}).get(
+            "partition_key", "source"
+        )
+        partition_key_value = clean_item.get(partition_key_field, "unknown")
+
+        # Debug info
+        print(f"[DEBUG] Checking Cosmos DB for container: {container_name}")
+        print(f"[DEBUG] Generated ID: {clean_item['id']}")
+        print(f"[DEBUG] Partition key ({partition_key_field}): {partition_key_value}")
+        print(
+            f"[DEBUG] Item content preview: {str(clean_item)[:200]}"
+        )  # first 200 chars
+
+        try:
+            stored_item = container.read_item(
+                clean_item["id"], partition_key=partition_key_value
+            )
+            print(
+                f"[DEBUG] Found item in Cosmos DB: {stored_item.get('title', stored_item.get('id', 'unknown'))}"
+            )
+            return stored_item
+        except exceptions.CosmosResourceNotFoundError:
+            print(f"[DEBUG] Item not found in Cosmos DB for ID: {clean_item['id']}")
+            return None
+        except exceptions.CosmosHttpResponseError as e:
+            print(f"[cosmos] Error reading item: {e}", file=sys.stderr)
+            return None
+
+    def _is_duplicate(self, container, item: dict, container_name: str) -> bool:
+        """
+        Check if an item with the same 'id' already exists in the container.
+        Returns True if duplicate exists, False otherwise.
+        """
+        partition_key_field = CONTAINER_CONFIG.get(container_name, {}).get(
+            "partition_key", "source"
+        )
+        partition_key_value = item.get(partition_key_field, "unknown")
+
+        try:
+            existing_item = container.read_item(
+                item["id"], partition_key=partition_key_value
+            )
+            if existing_item:
+                return True
+        except exceptions.CosmosResourceNotFoundError:
+            return False
+        except exceptions.CosmosHttpResponseError as e:
+            print(f"[cosmos] Error checking duplicate: {e}", file=sys.stderr)
+        return False
+
+    def save_to_container(
+        self, data, container_name: str, check_duplicate: bool = True
+    ):
         """
         Save a list of items (or a single item) to the specified Cosmos DB container.
-        Uses upsert_item to avoid duplicates.
-        Skips items whose 'summary_text' contains an error.
+        Skips duplicates based on 'id' if check_duplicate is True.
         """
         if not data:
-            logger.warning(f"[MCP CosmosDB] No data to save to {container_name}", file=sys.stderr)
+            print(f"[cosmos] No data to save to {container_name}", file=sys.stderr)
             return
 
         container = self.db.get_container_client(container_name)
@@ -50,23 +143,22 @@ class StorageMCP:
         saved = 0
 
         for item in items:
-            summary_text = item.get("summary_text", "")
+            clean_item = self._prepare_cosmos_doc(item, container_name)
 
-            # Skip invalid summaries
-            if "[error" in summary_text.lower():
-                logger.error(
-                    "[MCP CosmosDB] Skipping item due to summarization error: %s", summary_text
+            # Check for duplicates only if requested
+            if check_duplicate and self._is_duplicate(
+                container, clean_item, container_name
+            ):
+                print(
+                    f"[cosmos] Skipping duplicate item with id: {clean_item['id']}",
+                    file=sys.stderr,
                 )
                 continue
 
-            # ✅ Prepare and clean document before saving
-            clean_item = self._prepare_cosmos_doc(item)
-
             try:
-                logger.debug("[MCP CosmosDB] Saving item to Cosmos: %s", clean_item)
-                container.upsert_item(clean_item)  # avoids duplicates
+                container.upsert_item(clean_item)
                 saved += 1
             except exceptions.CosmosHttpResponseError as e:
-                logger.error("[MCP CosmosDB] Failed to save item: %s", e, exc_info=True)
+                print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
 
-        logger.info("[MCP CosmosDB] Saved %d items to %s", saved, container_name)
+        print(f"[cosmos] Saved {saved} items to {container_name}", file=sys.stderr)

@@ -3,13 +3,19 @@ intents:
     patterns: ["recent news", "latest", "news about", "what's new"]
     slots: ["entity"]
     tool: retriever
-    method: retrieve
+    method: retrieve_news  # updated to match retriever_server.py
+
+  - name: financial_lookup
+    patterns: ["financials", "ebitda", "cash flow", "balance sheet"]
+    slots: ["symbol"]
+    tool: retriever
+    method: fetch_financials  # updated to match retriever_server.py
 
   - name: advisory_query
-    patterns: ["interests", "reinvestment", "opportunities"]
+    patterns: ["interests", "reinvestment", "opportunities", "advice", "advise"]
     slots: ["entity"]
     tool: advisory
-    method: query  # <-- check what your advisory_server.py supports
+    method: advise  # <-- check what your advisory_server.py supports
 
   - name: summarize
     patterns: ["summarize", "tl;dr"]

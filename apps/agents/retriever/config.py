@@ -1,6 +1,12 @@
 # apps/retriever/config.py
 import os
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
+ALPHA_VANTAGE_KEY = os.getenv("ALPHA_VANTAGE_KEY")
+
 USER_AGENT = os.getenv(
     "INGEST_USER_AGENT",
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
