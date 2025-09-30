@@ -149,23 +149,53 @@ def render_chat(result: dict) -> str:
     if intent == "advisory_query":
         lines = [f"**Advisor view for {entity}** (last {since_days} days):", ""]
 
-        if signals:
-            lines.append("Interests detected:")
-            for s in signals:
-                tag = s.get("tag") or "Unknown"
-                conf = s.get("confidence")
-                if isinstance(conf, (int, float)):
-                    lines.append(f"• {tag} ({conf:.2f})")
+        print(signals)
+        print(type(signals))
+        if signals and signals["hnwi_name"] == entity:
+            advice_info = signals["advice"]
+            lines.append("General Advice:")
+            for key, value in advice_info.items():
+                # check if this key has a matching *_sources
+                if key.endswith("_sources"):
+                    continue  # we'll handle with the main key
+
+                source_key = f"{key}_sources"
+                sources = advice_info.get(source_key)
+
+                # if a sources field exists but is empty, skip both
+                if isinstance(sources, list) and not sources:
+                    continue
+
+                display_key = key.replace("_", " ").title()
+                # display_source_key = source_key.replace("_", " ").title()
+
+                # print the main value
+                if isinstance(value, list):
+                    lines.append(f"• {display_key}:")
+                    for item in value:
+                        if isinstance(item, list):
+                            lines.append("  - " + " | ".join(item))
+                        else:
+                            lines.append("  - " + str(item))
                 else:
-                    lines.append(f"• {tag}")
+                    lines.append(f"{key}: {value}")
+
+                # print sources (only if non-empty)
+                # if sources:
+                #     lines.append(f"{display_source_key}:")
+                #     for src in sources:
+                #         if isinstance(src, list):
+                #             lines.append("  - " + " | ".join(src))
+                #         else:
+                #             lines.append("  - " + str(src))
         else:
-            lines.append("_No clear interests detected from recent coverage._")
+            lines.append("_No actionable advice from recent coverage._")
 
         # Brief rationale from 1–2 bullets
-        if bullets:
-            lines += ["", "_Why I think so (from recent coverage):_"]
-            for b in bullets[:2]:
-                lines.append(f"• {b}")
+        # if bullets:
+        #     lines += ["", "_Why I think so (from recent coverage):_"]
+        #     for b in bullets[:2]:
+        #         lines.append(f"• {b}")
 
         # Compact sources (top 3)
         if citations:
@@ -380,7 +410,7 @@ class Orchestrator:
         )
 
     def advisory_extract(self, summary: list[dict[str, Any]]):
-        method = self.cfg["tools"]["advisory"]["extract_signals"]
+        method = self.cfg["tools"]["advisory"]["advise"]
         return self.registry.call("advisory", method, {"summary": summary})
 
     # nodes
@@ -620,16 +650,16 @@ class Orchestrator:
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
-        self.logger.log(
-            level="DEBUG",
-            event="no_entity_or_summary",
-            session_id=self._session_id or "default",
-            intent="advisory_query",
-            entity=state.entity,
-            meta={"message": "[Orch-advi] No entity or summary found, returning..."},
-        )
+        entity = state.entity.lower()
+        docs_list = state.docs if isinstance(state.docs, list) else []
+        if not docs_list or docs_list[0].get("person", "").lower() != entity:
+            state = self._n_retrieve(state)
+        summ_list = state.summary if isinstance(state.summary, list) else []
+        if not summ_list or summ_list[0].get("person", "").lower() != entity:
+            state = self._n_summarize(state)
+
         try:
-            state.signals = self.advisory_extract(state.summary)
+            state.signals = self.advisory_extract(summ_list)
             self.logger.log(
                 level="INFO",
                 event="advisory_extracted",
