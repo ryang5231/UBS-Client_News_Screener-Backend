@@ -21,7 +21,7 @@ tools:
     summarize: "summarize"
     model: "deepseek/deepseek-chat-v3.1:free"
   advisory:
-    extract_signals: "extract_signals"
+    advise: "generate_advice"
 
 ui:
   welcome_message: "Hi! I’m your advisor assistant. Ask me for recent news, interests, or summaries about a client or public figure."

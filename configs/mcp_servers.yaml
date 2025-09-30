@@ -17,6 +17,6 @@ servers:
   advisory:
     enabled: true
     transport: stdio
-    cmd: ["python", "-m", "agents.advisory_server"]
+    cmd: ["python", "-m", "agents.advisory.advisory_main"]
     env: {}
-    timeout_sec: 20
+    timeout_sec: 60

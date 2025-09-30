@@ -1,15 +1,18 @@
-import asyncio
+import certifi
+from common.paths import get_config_path
+from datetime import datetime, timezone
+from dotenv import load_dotenv
 import json
 import logging
 import os
+import re
+import requests
 import ssl
-from datetime import datetime, timezone
-from typing import Dict, List, Optional
-
-import aiohttp
-import certifi
-from azure.cosmos import CosmosClient
-from dotenv import load_dotenv
+import sys
+import traceback
+import time
+from typing import Dict
+import yaml
 
 certifi.where()
 ssl_context = ssl.create_default_context(cafile=certifi.where())
@@ -19,38 +22,7 @@ load_dotenv()
 
 
 # -------------------------
-# Logging
-# -------------------------
-logging.basicConfig(level=logging.INFO)
-logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(
-    logging.WARNING
-)
-logger = logging.getLogger(__name__)
-
-
-# -------------------------
-# Cosmos DB client wrapper
-# -------------------------
-# class CosmosDBClient:
-#     def __init__(
-#         self, endpoint: str, key: str, database_name: str, container_name: str
-#     ):
-#         self.client = CosmosClient(endpoint, key)
-#         self.database = self.client.get_database_client(database_name)
-#         self.container = self.database.get_container_client(container_name)
-
-#     def get_documents(self, limit: int = 100) -> List[Dict]:
-#         """Read documents from the container"""
-#         items = list(self.container.read_all_items(max_item_count=limit))
-#         return items[:limit]
-
-#     def upsert_document(self, document: Dict):
-#         """Insert or update a document"""
-#         return self.container.upsert_item(document)
-
-
-# -------------------------
-# OpenRouter summarizer
+# OpenRouter advisor
 # -------------------------
 class OpenRouterAdvisoryModel:
     def __init__(self, api_key: str, model: str = "deepseek/deepseek-chat-v3.1:free"):
@@ -61,247 +33,171 @@ class OpenRouterAdvisoryModel:
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
+        self.logger = logging.getLogger("LoggerMCP")
 
-    async def extract_sentiments(
-        self, text: str, author: str, max_words: int = 150
-    ) -> Dict:
-        prompt = f"""
-        You are an experienced investment bank advisor tasked with doing background research on
-        individuals for the bank to assess their suitability as a potential client for investment banking.
-
-        Below is a collection of multiple news articles and summaries about {author}.
-        Consider ALL of them together as a single body of evidence before answering.
-        Make sure your answers reflect patterns, consistency, and overall sentiment across ALL articles.
-
-        Articles about {author}:
-        ---
-        {text}
-        ---
-
-        Important: Every answer must be substantiated with references to the specific article(s)
-        (e.g., by explicitly citing the article source or context).
-        Sources must be cited in the following format:
-        [<integer: article_id>, <string: cited portion of the article>]
-        (e.g.: "net_worth_sgd_sources": [[1, "Article 1 states 'Musk’s net worth is $250B'"]])
-        If no information is available from the articles, clearly state "Information not provided in articles".
-        With reference to these combined summaries and your own knowledge, answer the following questions:
-
-        1. What is {author}'s net worth? (Answer in terms of Singapore Dollars).
-        2. Determine {author}'s current investment portfolio composition.
-        3. List down all associations {author} has with any brand, company, or high net worth individual.
-        4. List down all controversies and criminal involvements that have direct or indirect connections with {author}.
-        5. Determine {author}'s activeness in making financial investments based on the number of investments made in past year.
-        6. List down all financial-related decisions {author} has made in the past year.
-        7. Determine the overall public sentiment on {author}.
-
-        After answering the above, also provide:
-        a. A rating between 1 (rarely) to 10 (very frequently) on {author}'s likelihood to use your bank's financial services.
-        b. A rating between 1 (unlikely) to 10 (very likely) on {author}'s involvement in illegal activity.
-        c. A rating between 1 (unlikely) to 10 (very likely) on whether working with {author} will result in reputational damage of your bank.
-        d. Based on all the above, a rating between 1 (unsuitable) to 10 (very suitable) on {author}'s suitability as an investment client of your bank.
-
-        Respond ONLY in valid JSON with the following keys:
-        {{
-            "net_worth_sgd": "string",
-            "net_worth_sgd_sources": ["string"],
-            "portfolio": "string",
-            "portfolio_sources": ["string"],
-            "associations": ["string"],
-            "associations_sources": ["string"],
-            "controversies": ["string"],
-            "controversies_sources": ["string"],
-            "investment_activeness": "string",
-            "investment_activeness_sources": ["string"],
-            "financial_decisions": ["string"],
-            "financial_decisions_sources": ["string"],
-            "public_sentiment": "string",
-            "public_sentiment_sources": ["string"],
-            "likelihood_to_use_services": number,
-            "likelihood_to_use_services_justification": ["string"],
-            "illegal_activity_risk": number,
-            "illegal_activity_risk_justification": ["string"],
-            "reputational_damage_risk": number,
-            "reputational_damage_risk_justification": ["string"],
-            "overall_suitability": number,
-            "overall_suitability_justification": ["string"]
-        }}
-
-        Notes:
-        - Each key's value must be supported with explicit evidence from the articles whenever available.
-        - Use the "sources" array to list the relevant article titles, dates, or contexts that justify your answers.
-        - If an answer is not supported by any article, explicitly say so and do not fabricate information.
-        """
+    def extract_sentiments(self, articles: str, person: str) -> Dict:
+        with open(get_config_path("prompts.yaml")) as f:
+            prompts = yaml.safe_load(f)
+            prompt_template = prompts["advisory_sys_prompt"]
+            prompt = prompt_template.format(person=person, text=articles)
 
         payload = {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.3,
             "top_p": 0.9,
-            "max_tokens": 1024,
+            "max_tokens": 8192,
         }
 
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    self.base_url,
-                    headers=self.headers,
-                    json=payload,
-                    ssl=ssl_context,
-                    timeout=aiohttp.ClientTimeout(total=60),
-                ) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        content = data["choices"][0]["message"]["content"].strip()
-
-                        cleaned = content.strip()
-                        if cleaned.startswith("```"):
-                            cleaned = cleaned.strip("`")
-                            cleaned = cleaned.replace("json", "", 1).strip()
-
-                        try:
-                            result_json = json.loads(cleaned)
-                        except json.JSONDecodeError:
-                            logger.error(f"[Advisory] Invalid JSON returned: {content}")
-                            return {
-                                "model_type": self.model,
-                                "success": False,
-                                "error": "Invalid JSON from model",
-                                "raw_output": content,
-                            }
-
-                        return {
-                            **result_json,
-                            "model_type": self.model,
-                            "success": True,
-                        }
-
-                    error_text = await response.text()
-                    return {
-                        "model_type": self.model,
-                        "success": False,
-                        "error": f"HTTP {response.status}: {error_text}",
-                    }
-
-        except asyncio.TimeoutError:
-            logger.error("[Advisory] OpenRouter API request timed out")
-            return {
-                "model_type": self.model,
-                "success": False,
-                "error": "Timeout",
-            }
-        except Exception as e:
-            logger.error(f"[Advisory] OpenRouter summarization failed: {e}")
-            return {
-                "model_type": self.model,
-                "success": False,
-                "error": str(e),
-            }
-
-
-async def process_articles(
-    advisor,
-    news_articles: List[Dict] = [],
-    file_path: Optional[str] = None,
-    max_words: int = 200,
-):
-    results = []
-    articles_by_hnwi: Dict[str, List[Dict]] = {}
-    logger.debug("[Advisory] Processing articles...")
-    if file_path is None and len(news_articles) == 0:
-        logger.error(
-            "[Advisory] Article source not provided (no file path/Azure source)"
-        )
-        return
-    else:
-        if file_path is not None:
-            with open(file_path, "r", encoding="utf-8") as f:
-                news_articles = json.load(f)
-        # Group articles by high net worth individual
-        for article in news_articles:
-            hnwi_name = article.get("author", "Unknown")
-            if hnwi_name not in articles_by_hnwi:
-                articles_by_hnwi[hnwi_name] = []
-            articles_by_hnwi[hnwi_name].append(article)
-
-    for hnwi_name, articles in articles_by_hnwi.items():
-        # Combine all article texts into one context
-        combined_text = "\n\n".join(
-            [
-                f"Title: {a.get('title')}\nContent: {a.get('content')}"
-                for a in articles
-                if a.get("content")
-            ]
-        )
-
-        logger.debug(
-            "[Advisory] Using %d articles on %s for advice...", len(articles), hnwi_name
-        )
-        summary_result = await advisor.extract_sentiments(
-            combined_text, hnwi_name, max_words
-        )
-
-        if summary_result["success"]:
-            results.append(
-                {
-                    "hnwi_name": hnwi_name,
-                    "articles_considered": [a.get("id") for a in articles],
-                    "advisory": summary_result,
-                    "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
+            resp = requests.post(
+                self.base_url,
+                headers=self.headers,
+                json=payload,
+                timeout=60,
+                verify=True,
+            )
+            if resp.status_code != 200:
+                return {
+                    "model_type": self.model,
+                    "success": False,
+                    "error": f"HTTP {resp.status_code}: {resp.text}",
                 }
-            )
-        else:
-            logger.warning(
-                "[Advisory] Failed to use articles to advise on %s: %s",
-                hnwi_name,
-                summary_result.get("error"),
-            )
 
-    logger.debug("[Advisory] Finished processing articles.")
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"].strip()
+
+            cleaned = content.strip()
+            if cleaned.startswith("```"):
+                # remove surrounding ```json ... ```
+                cleaned = re.sub(r"^```[a-zA-Z]*\n", "", cleaned)  # drop ```json
+                cleaned = re.sub(r"\n```$", "", cleaned)  # drop closing ```
+                cleaned = cleaned.strip()
+
+            try:
+                result_json = json.loads(cleaned)
+            except json.JSONDecodeError:
+                # logger.error(f"[Advi. MCP] Invalid JSON returned: {content}")
+                return {
+                    "model_type": self.model,
+                    "success": False,
+                    "error": "Invalid JSON from model",
+                    "raw_output": content,
+                }
+
+            return {
+                **result_json,
+                "model_type": self.model,
+                "success": True,
+            }
+
+        except requests.Timeout:
+            # logger.error("[Advi. MCP] OpenRouter API request timed out")
+            return {"model_type": self.model, "success": False, "error": "Timeout"}
+        except Exception as e:
+            # logger.error("[Advi. MCP] OpenRouter summarization failed: %s", e, exc_info=True)
+            return {"model_type": self.model, "success": False, "error": str(e)}
+
+
+def generate_advice(
+    # TODO: Resolve the mypy error here
+    params: dict,
+    openrouter_api_key: str,
+):
+    results = None
+    # logger.debug("[Advi. MCP] Processing articles...")
+    if not params.get("summary"):
+        # logger.error("[Advi. MCP] Invalid parameter format: %s", params)
+        return None
+
+    news_articles = params.get("summary")
+    if not news_articles:
+        return None
+
+    # Tell mypy that news_articles is a list of dicts
+    if not isinstance(news_articles, list):
+        return None
+
+    hnwi_name = (
+        news_articles[0].get("person", "Unknown") if news_articles else "Unknown"
+    )
+
+    combined_text = "\n\n".join(
+        [
+            f"Title: {a.get('title', 'Untitled')}\nContent: {a.get('content')}"
+            if a.get("content")
+            else f"Title: {a.get('title', 'Untitled')}\n\
+                    Summary: {a.get('summary', {}).get('summary_text')}"
+            for a in news_articles
+            if a.get("content")
+            or (a.get("summary") and a.get("summary", {}).get("summary_text"))
+        ]
+    )
+
+    # logger.debug("[Advi. MCP] Using %d articles on %s for advice...",
+    # len(news_articles), hnwi_name)
+
+    model = OpenRouterAdvisoryModel(openrouter_api_key)
+    summary_result = model.extract_sentiments(combined_text, hnwi_name)
+
+    if summary_result["success"]:
+        results = {
+            "hnwi_name": hnwi_name,
+            "articles_considered": [a.get("id") for a in news_articles],
+            "advice": summary_result,
+            "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
+        }
+    # else:
+    # logger.warning("[Advi. MCP] Failed to use articles to advise on"
+    # " %s: %s",
+    # hnwi_name, summary_result.get('error'))
+
+    # logger.debug("[Advi. MCP] Finished processing articles.")
+    # TODO: Write advice to db, only if the advice is based off different sources
     return results
 
 
 # -------------------------
 # Main execution
 # -------------------------
-DISPATCH = {"advise": OpenRouterAdvisoryModel.extract_sentiments}
+DISPATCH = {"generate_advice": generate_advice}
 
 
-async def main():
-    openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
-    if not openrouter_api_key:
-        logger.error("[Advisory] Please set OPENROUTER_API_KEY in your .env file")
-        return
-
-    endpoint = os.getenv("COSMOS_ENDPOINT")
-    key = os.getenv("COSMOS_KEY")
-    db_name = os.getenv("COSMOSDB_NAME", "fyp-db")
-    container_name = os.getenv("COSMOS_CONTAINER", "articles")
-
-    client = CosmosClient(endpoint, key)
-    database = client.get_database_client(db_name)
-    container = database.get_container_client(container_name)
-
-    # Example query: select all items
-    query = "SELECT * FROM c"
-
-    news_articles = list(
-        container.query_items(query=query, enable_cross_partition_query=True)
-    )
-
-    pipeline = OpenRouterAdvisoryModel(openrouter_api_key)
-    # advice = await process_articles(pipeline, file_path="sample_news_summaries.json", max_words=100)
-    advice = await process_articles(
-        pipeline, news_articles=news_articles, max_words=100
-    )
-
-    if advice:
-        os.makedirs("results", exist_ok=True)
-        with open("results/sentiments_and_advice.json", "w", encoding="utf-8") as f:
-            json.dump(advice, f, indent=2, ensure_ascii=False)
-        logger.info("[Advisory] Advised Successfully!")
-    else:
-        logger.warning("[Advisory] Advice generation faced several errors.")
+def main(openrouter_api_key):
+    for line in sys.stdin:
+        # logger.debug("[Advi. MCP] Received raw line: %r", line)
+        if not line.strip():
+            continue
+        try:
+            msg = json.loads(line)
+            fn = DISPATCH.get(msg.get("method"))
+            if not fn:
+                # logger.error("[Advi. MCP] Failed: unknown/missing method")
+                sys.stdout.write(json.dumps({"error": "unknown method"}) + "\n")
+            else:
+                result = fn(msg.get("params", {}), openrouter_api_key)
+                sys.stdout.write(json.dumps(result) + "\n")
+            sys.stdout.flush()
+        except Exception as e:
+            # logger.error("[Advi. MCP] Failed to run: %s", e, exc_info=True)
+            err_response = {
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "traceback": traceback.format_exc(),
+                "raw_input": line.strip(),
+            }
+            sys.stdout.write(json.dumps(err_response) + "\n")
+            sys.stdout.flush()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # logger.setLevel(logging.DEBUG)
+    # logger.debug("[Advi. MCP] Starting advisory process...")
+    openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
+    if not openrouter_api_key:
+        # logger.error("[Advi. MCP] OPENROUTER_API_KEY not set in environment.")
+        sys.exit(1)
+    # logger.debug("[Advi. MCP] Running main...")
+    start_time = time.perf_counter()
+    main(openrouter_api_key)
+    end_time = time.perf_counter()
