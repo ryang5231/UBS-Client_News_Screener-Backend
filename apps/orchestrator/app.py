@@ -409,7 +409,7 @@ class Orchestrator:
         slots = routed.get("slots", {})
 
         # Entity (news flow)
-        state.entity = (slots.get("entity") or "").strip()
+        state.entity = (slots.get("entity") or "").strip().lower()
 
         # Financial symbol
         if state.intent == "financial_lookup":
@@ -429,7 +429,7 @@ class Orchestrator:
         # Memory fallback
         mem_entity = self._session_mem.get("entity")
         if not state.entity and mem_entity:
-            state.entity = mem_entity
+            state.entity = mem_entity.lower()
             state.meta["used_memory_entity"] = True
 
         return state
@@ -480,6 +480,24 @@ class Orchestrator:
 
         # --- News/advisory flow ---
         if state.intent in {"news_lookup", "advisory_query", "summarize"}:
+            # Check Cosmos DB first
+            recent_articles = self.storage.get_recent_articles(
+                person=state.entity, recent_days=state.since_days
+            )
+
+            if recent_articles:
+                state.docs = recent_articles
+                self.logger.log(
+                    level="INFO",
+                    event="articles_retrieved_from_cosmos",
+                    session_id=self._session_id or "default",
+                    intent=state.intent,
+                    entity=state.entity,
+                    meta={"articles_count": len(recent_articles)},
+                )
+                return state
+
+            # If no recent articles, call retriever MCP
             raw_response = self.retriever_search(
                 state.entity, state.since_days, limit=None
             )
