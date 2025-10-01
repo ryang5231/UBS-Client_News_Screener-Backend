@@ -3,6 +3,7 @@ import re
 import sys
 
 from azure.cosmos import CosmosClient, exceptions
+from datetime import datetime, timedelta, timezone
 
 CONTAINER_CONFIG = {
     "articles": {
@@ -162,3 +163,64 @@ class StorageMCP:
                 print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
 
         print(f"[cosmos] Saved {saved} items to {container_name}", file=sys.stderr)
+
+    def get_recent_articles(
+        self, person: str, recent_days: int = 1, last_scrape_hours: int = 24
+    ) -> list[dict]:
+        """
+        Retrieve articles for a person if the last scrape was within a given timeframe.
+
+        :param person: Name of the person
+        :param recent_days: How many days back to return articles
+        :param last_scrape_hours: How recent the last scrape should be to consider cached articles
+        :return: List of articles or empty list if last scrape is older
+        """
+        container = self.db.get_container_client("articles")
+
+        # Query articles for the person, order by publish_date descending
+        query = """
+        SELECT * FROM c
+        WHERE c.person = @person
+        ORDER BY c.publish_date DESC
+        """
+        params = [{"name": "@person", "value": person}]
+
+        try:
+            items = list(
+                container.query_items(
+                    query=query, parameters=params, enable_cross_partition_query=True
+                )
+            )
+        except exceptions.CosmosHttpResponseError as e:
+            print(f"[cosmos] Error querying articles: {e}", file=sys.stderr)
+            return []
+
+        if not items:
+            return []
+
+        # Convert publish_date to datetime
+        for item in items:
+            try:
+                item["_publish_dt"] = datetime.fromisoformat(
+                    item["publish_date"].replace("GMT", "+00:00")
+                )
+            except Exception:
+                item["_publish_dt"] = datetime.now(timezone.utc)
+
+        # Check last scrape (latest article)
+        last_scrape = items[0]["_publish_dt"]
+        now = datetime.now(timezone.utc)
+
+        if (now - last_scrape) > timedelta(hours=last_scrape_hours):
+            # Last scrape is too old
+            return []
+
+        # Filter articles within recent_days
+        threshold_date = now - timedelta(days=recent_days)
+        recent_articles = [
+            {k: v for k, v in item.items() if k != "_publish_dt"}
+            for item in items
+            if item["_publish_dt"] >= threshold_date
+        ]
+
+        return recent_articles
