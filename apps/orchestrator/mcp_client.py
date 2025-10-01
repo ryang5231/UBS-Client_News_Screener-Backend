@@ -100,6 +100,9 @@ class MCPProcess:
                 line,
             )
 
+            # Also log to console for easier debugging
+            print(f"[MCP DEBUG] {self.name} response: {line.strip()}")
+
             if not line.strip():
                 # Process didn't return anything, grab stderr for debugging
                 err_output = ""
@@ -133,6 +136,19 @@ class MCPProcess:
             )
             raise MCPToolError(
                 f"{self.name}: pipe write/read failed: {e}\nStderr:\n{err_output}"
+            )
+
+        # Check if data is None or not a dict (could happen if JSON was "null" or non-object)
+        if data is None:
+            logger.error("[MCP Client] %s returned null response", self.name)
+            raise MCPToolError(f"{self.name}: returned null response")
+
+        if not isinstance(data, dict):
+            logger.error(
+                "[MCP Client] %s returned non-object response: %s", self.name, data
+            )
+            raise MCPToolError(
+                f"{self.name}: expected JSON object, got {type(data).__name__}: {data}"
             )
 
         # Handle error response

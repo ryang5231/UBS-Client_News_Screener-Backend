@@ -13,7 +13,7 @@ ensure_apps_in_path()
 
 from orchestrator.app import Orchestrator, load_yaml  # noqa: E402
 
-app = FastAPI(title="Juskiwi Orchestrator")
+app = FastAPI(title="Demo Orchestrator v0:1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -56,13 +56,13 @@ class SessionIn(BaseModel):
 @app.get("/health")
 def health_check():
     """Health check endpoint for Azure Container Apps"""
-    return {"status": "healthy", "service": "Juskiwi Orchestrator"}
+    return {"status": "healthy", "service": "Demo Orchestrator v0:1"}
 
 
 @app.get("/")
 def root():
     """Root endpoint"""
-    return {"message": "Juskiwi Orchestrator API", "docs": "/docs"}
+    return {"message": "Demo Orchestrator v0:1 API", "docs": "/docs"}
 
 
 @app.post("/welcome")

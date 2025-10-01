@@ -3,20 +3,22 @@ servers:
     enabled: true
     transport: stdio
     cmd: ["python", "-m", "agents.retriever_server"]
-    cwd: "apps"
-    env: {}
+    env:
+      PYTHONPATH: "."
     timeout_sec: 40
 
   summarizer:
     enabled: true
     transport: stdio
     cmd: ["python", "-m", "agents.summarizer.summarizer_server"]
-    env: {}
+    env:
+      PYTHONPATH: "."
     timeout_sec: 60
 
   advisory:
     enabled: true
     transport: stdio
     cmd: ["python", "-m", "agents.advisory.advisory_main"]
-    env: {}
+    env:
+      PYTHONPATH: "."
     timeout_sec: 60
