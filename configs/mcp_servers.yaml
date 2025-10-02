@@ -5,6 +5,9 @@ servers:
     cmd: ["python", "-m", "agents.retriever_server"]
     env:
       PYTHONPATH: "."
+    logging:
+      level: INFO
+      azure_container: logs
     timeout_sec: 40
 
   summarizer:
@@ -13,6 +16,9 @@ servers:
     cmd: ["python", "-m", "agents.summarizer.summarizer_server"]
     env:
       PYTHONPATH: "."
+    logging:
+      level: INFO
+      azure_container: logs
     timeout_sec: 60
 
   advisory:
@@ -21,4 +27,7 @@ servers:
     cmd: ["python", "-m", "agents.advisory.advisory_server"]
     env:
       PYTHONPATH: "."
+    logging:
+      level: INFO
+      azure_container: logs
     timeout_sec: 60

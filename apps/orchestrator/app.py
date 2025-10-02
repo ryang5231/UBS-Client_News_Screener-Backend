@@ -243,8 +243,17 @@ class Orchestrator:
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
         # --- Logger setup ---
+        level_str = orch_cfg["logging"]["level"].upper()
+        logging_level = getattr(logging, level_str, logging.INFO)
         self.logger = LoggerMCP(
-            storage=self.storage, container="logs", level=logging.INFO
+            storage=self.storage,
+            container="logs",
+            level=logging_level,
+            ignored_loggers=[
+                "httpxcore",
+                "urllib3.connectionpool",
+                "azure.core.pipeline.policies.http_logging_policy",
+            ],
         )
 
         # MCP registry - resolve APP_CWD dynamically
@@ -633,15 +642,29 @@ class Orchestrator:
 
     def _n_advisory(self, state: GraphState) -> GraphState:
         if state.meta["needs_clarification"]:
+            self.logger.log(
+                level="INFO",
+                event="advisory_more_clarification",
+                session_id=self._session_id or "default",
+                intent="advisory_extract",
+                entity=state.entity,
+            )
             return state
         summ_list = state.summary if isinstance(state.summary, list) else []
         hnwi_info = self.storage.get_hnwi_info(state.entity)
 
         try:
+            self.logger.log(
+                level="INFO",
+                event="advisory_extraction_start",
+                session_id=self._session_id or "default",
+                intent="advisory_extract",
+                entity=state.entity,
+            )
             state.signals = self.advisory_extract(summ_list, hnwi_info)
             self.logger.log(
                 level="INFO",
-                event="advisory_extracted",
+                event="advisory_extraction_success",
                 session_id=self._session_id or "default",
                 intent="advisory_query",
                 entity=state.entity,

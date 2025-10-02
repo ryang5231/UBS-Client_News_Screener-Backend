@@ -1,7 +1,9 @@
 import logging
 import time
 import uuid
-from datetime import datetime
+import queue
+import threading
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 
@@ -11,32 +13,56 @@ class LoggerMCP:
     It formats logs as JSON, prints to console, and saves them to Cosmos DB.
     """
 
-    def __init__(self, storage, container: str = "logs", level: int = logging.INFO):
+    _queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
+    _worker_thread: Optional[threading.Thread] = None
+    _stop_event = threading.Event()
+    _storage = None
+
+    def __init__(
+        self,
+        storage,
+        container: str = "logs",
+        level: int = logging.INFO,
+        ignored_loggers: Optional[list[str]] = [],
+    ):
         """
         :param storage: Instance of StorageMCP for Cosmos DB writes.
         :param container: Cosmos DB container name for logs.
         :param level: Logging level for console output.
         """
-        self.storage = storage
         self.container = container
+        self.level = level
+        if LoggerMCP._storage is None:
+            LoggerMCP._storage = storage
+
+        # Start worker thread once
+        if LoggerMCP._worker_thread is None:
+            LoggerMCP._worker_thread = threading.Thread(
+                target=self._worker, daemon=True
+            )
+            LoggerMCP._worker_thread.start()
         logging.basicConfig(
             level=level,
             format="%(asctime)s [%(levelname)s] %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
-        self.logger = logging.getLogger("LoggerMCP")
+        if ignored_loggers:
+            for logger in ignored_loggers:
+                logging.getLogger(logger).setLevel(logging.WARNING)
+        self.logger = logging.getLogger(f"LoggerMCP[{container}]")
 
     def log(
         self,
         level: str,
         event: str,
-        session_id: str,
+        session_id: Optional[str] = "default",
         user_input: Optional[str] = None,
         intent: Optional[str] = None,
         entity: Optional[str] = None,
         latency_ms: Optional[int] = None,
         error: Optional[str] = None,
         meta: Optional[Dict[str, Any]] = None,
+        message: Optional[str] = None,
         **extra_fields,
     ):
         """
@@ -44,7 +70,7 @@ class LoggerMCP:
         """
         log_item = {
             "id": str(uuid.uuid4()),
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": datetime.now(timezone.utc).isoformat() + "Z",
             "level": level.upper(),
             "event": event,
             "session_id": session_id,
@@ -54,24 +80,82 @@ class LoggerMCP:
             "latency_ms": latency_ms,
             "error": error,
             "meta": meta or {},
+            "message": message,
+            "container": self.container,
             **extra_fields,
         }
 
         # Print to console
+        console_message = (
+            (
+                f"{event} | entity={entity} intent={intent} latency={latency_ms}ms error={error}"
+            )
+            if not message
+            else (
+                f"{event} | {message} | entity={entity} intent={intent} latency={latency_ms}ms error={error}"
+            )
+        )
         self.logger.log(
             getattr(logging, level.upper(), logging.INFO),
-            f"{event} | entity={entity} intent={intent} latency={latency_ms}ms error={error}",
+            console_message,
         )
 
-        # Save to Cosmos DB
+        # Enqueue (container is inside log_item)
+        LoggerMCP._queue.put(log_item)
 
-        try:
-            # Don't check duplicates for logs
-            self.storage.save_to_container(
-                [log_item], self.container, check_duplicate=False
-            )
-        except Exception as e:
-            self.logger.error(f"Failed to save log to Cosmos DB: {e}")
+    @classmethod
+    def _worker(cls):
+        batch = []
+        last_flush = time.time()
+        while not cls._stop_event.is_set():
+            try:
+                item = cls._queue.get(timeout=1)
+                batch.append(item)
+            except queue.Empty:
+                pass
+
+            if batch and (len(batch) >= 20 or time.time() - last_flush > 5):
+                try:
+                    # Group logs by container
+                    by_container: Dict[str, list] = {}
+                    for log in batch:
+                        by_container.setdefault(log["container"], []).append(log)
+
+                    for container, logs in by_container.items():
+                        cls._storage.save_to_container(
+                            logs, container, check_duplicate=False
+                        )
+                except Exception as e:
+                    logging.error(f"Failed to save logs batch: {e}")
+                batch.clear()
+                last_flush = time.time()
+
+    @classmethod
+    def flush_and_stop(cls):
+        cls._stop_event.set()
+        remaining = list(cls._queue.queue)  # make a copy to avoid race conditions
+        if remaining:
+            print(f"[LoggerMCP] Flushing {len(remaining)} remaining logs...")
+        batch = remaining
+        if batch:
+            try:
+                by_container: Dict[str, list] = {"logs": []}
+                for log in batch:
+                    container = log.get("container") or "logs"
+
+                    # create list if key don't exist
+                    by_container.setdefault(container, []).append(log)
+                for container, logs in by_container.items():
+                    cls._storage.save_to_container(
+                        logs, container, check_duplicate=False
+                    )
+            except Exception as e:
+                print(f"[LoggerMCP] Failed to flush remaining logs: {e}")
+            finally:
+                print("[LoggerMCP] Queue emptied.")
+                batch.clear()
+        if cls._worker_thread:
+            cls._worker_thread.join(timeout=2)
 
     def time_block(self, event: str, session_id: str, **kwargs):
         """

@@ -4,7 +4,8 @@ defaults:
   max_bullets: 5
 
 logging:
-  level: INFO
+  level: DEBUG
+  azure_container: logs
 
 routing:
   use_llm: true          # fallbacks to regex if LLM unavailable
