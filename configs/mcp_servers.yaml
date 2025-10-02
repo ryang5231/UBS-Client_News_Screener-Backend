@@ -8,6 +8,11 @@ servers:
     logging:
       level: INFO
       azure_container: logs
+      ignored_loggers:
+        - httpcore
+        - httpx
+        - urllib3.connectionpool
+        - azure.core.pipeline.policies.http_logging_policy
     timeout_sec: 40
 
   summarizer:
@@ -19,6 +24,11 @@ servers:
     logging:
       level: INFO
       azure_container: logs
+      ignored_loggers:
+        - httpcore
+        - httpx
+        - urllib3.connectionpool
+        - azure.core.pipeline.policies.http_logging_policy
     timeout_sec: 60
 
   advisory:
@@ -30,4 +40,9 @@ servers:
     logging:
       level: INFO
       azure_container: logs
+      ignored_loggers:
+        - httpcore
+        - httpx
+        - urllib3.connectionpool
+        - azure.core.pipeline.policies.http_logging_policy
     timeout_sec: 60
