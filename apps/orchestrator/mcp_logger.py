@@ -131,16 +131,18 @@ class LoggerMCP:
                 last_flush = time.time()
 
     @classmethod
-    def flush_and_stop(cls):
+    def flush(cls):
+        if cls._storage is None:
+            print("[LoggerMCP] Cannot flush: storage not initialized")
+            return
+
         cls._stop_event.set()
-        remaining = list(cls._queue.queue)  # make a copy to avoid race conditions
+        remaining = list(cls._queue.queue)
         if remaining:
             print(f"[LoggerMCP] Flushing {len(remaining)} remaining logs...")
-        batch = remaining
-        if batch:
             try:
                 by_container: Dict[str, list] = {"logs": []}
-                for log in batch:
+                for log in remaining:
                     container = log.get("container") or "logs"
 
                     # create list if key don't exist
@@ -150,12 +152,19 @@ class LoggerMCP:
                         logs, container, check_duplicate=False
                     )
             except Exception as e:
-                print(f"[LoggerMCP] Failed to flush remaining logs: {e}")
+                print(f"[LoggerMCP] {cls._storage} failed to flush remaining logs: {e}")
             finally:
                 print("[LoggerMCP] Queue emptied.")
-                batch.clear()
-        if cls._worker_thread:
-            cls._worker_thread.join(timeout=2)
+                remaining.clear()
+
+    @classmethod
+    def stop(cls):
+        """Stop the worker thread after flushing remaining logs."""
+        cls.flush()  # flush any remaining logs first
+        cls._stop_event.set()
+        if cls._worker_thread and cls._worker_thread.is_alive():
+            cls._worker_thread.join(timeout=5)
+            print("[LoggerMCP] Worker thread stopped.")
 
     def time_block(self, event: str, session_id: str, **kwargs):
         """
