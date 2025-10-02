@@ -7,6 +7,7 @@ import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
+from datetime import datetime, timezone
 
 import yaml
 from dotenv import load_dotenv
@@ -29,18 +30,9 @@ def load_yaml(path: str | Path) -> dict:
         return yaml.safe_load(f)
 
 
-INTENT_SYSTEM = """You are the intent router for an advisor chatbot.
-Return VALID JSON ONLY:
-{"intent":"news_lookup|financial_lookup|advisory_query|summarize|smalltalk|admin",
- "slots":{"entity":"<string or empty>", "symbol":"<string or empty>", "time_window":{"since_days":7}},
- "needs_clarification": false}
-Rules:
-- "recent news about X" => news_lookup (entity=X).
-- "financials for SYMBOL" => financial_lookup (symbol=SYMBOL).
-- "EBITDA/cash flow for SYMBOL" => financial_lookup (symbol=SYMBOL).
-- "interests/opportunities/reinvestment" => advisory_query.
-- Default since_days=7 unless specified.
-"""
+prompt_template = load_yaml(get_config_path("prompts.yaml"))
+orchestrator_sys_prompt = prompt_template["orchestrator_sys_prompt"]
+INTENT_SYSTEM = orchestrator_sys_prompt
 
 
 def llm_route(llm, user_text: str) -> dict:
@@ -100,7 +92,7 @@ class GraphState:
     since_days: int = 7
     docs: Union[Dict[str, Any], List[Dict[str, Any]]] = field(default_factory=dict)
     summary: list[dict[str, Any]] = field(default_factory=list)
-    signals: List[Dict[str, Any]] = field(default_factory=list)
+    signals: Dict[str, Any] = field(default_factory=dict)
     meta: Dict[str, Any] = field(default_factory=dict)
     rendered: Optional[str] = None
 
@@ -110,7 +102,7 @@ def render_chat(result: dict) -> str:
     entity = result.get("entity") or "the subject"
     bullets = result.get("bullets", [])
     citations = result.get("citations", [])
-    signals = result.get("signals", [])
+    signals = result.get("signals", {})
     confidence = result.get("confidence", None)
     since_days = result.get("since_days", 7)
 
@@ -147,17 +139,21 @@ def render_chat(result: dict) -> str:
 
     # --- Advisory view: focus on interests first, avoid repeating full summary
     if intent == "advisory_query":
-        lines = [f"**Advisor view for {entity}** (last {since_days} days):", ""]
+        lines = []
+        if signals and signals["hnwi_name"] and signals["hnwi_name"] == entity:
+            lines = [
+                f"**Advisor view for {entity.title()}** (last {since_days} days):",
+                "",
+            ]
 
-        print(signals)
-        print(type(signals))
-        if signals and signals["hnwi_name"] == entity:
             advice_info = signals["advice"]
             lines.append("General Advice:")
             for key, value in advice_info.items():
-                # check if this key has a matching *_sources
-                if key.endswith("_sources"):
-                    continue  # we'll handle with the main key
+                omitted_keys = ["model_type", "success"]
+
+                # check if this key has a matching *_sources/not supposed to be printed
+                if key.endswith("_sources") or key in omitted_keys:
+                    continue  # handle with the main key
 
                 source_key = f"{key}_sources"
                 sources = advice_info.get(source_key)
@@ -178,7 +174,8 @@ def render_chat(result: dict) -> str:
                         else:
                             lines.append("  - " + str(item))
                 else:
-                    lines.append(f"{key}: {value}")
+                    lines.append("")  # newline
+                    lines.append(f"{display_key}: {value}")
 
                 # print sources (only if non-empty)
                 # if sources:
@@ -188,22 +185,22 @@ def render_chat(result: dict) -> str:
                 #             lines.append("  - " + " | ".join(src))
                 #         else:
                 #             lines.append("  - " + str(src))
+
+                # # Brief rationale from 1–2 bullets
+                # if bullets:
+                #     lines += ["", "_Why I think so (from recent coverage):_"]
+                #     for b in bullets[:2]:
+                #         lines.append(f"• {b}")
+
+            # Compact sources (top 3)
+            if citations:
+                lines += ["", "**Sources:**"]
+                for c in citations[:3]:
+                    lines.append(
+                        f"- {c.get('title', 'Source')} — {c.get('publishedAt', '')} — {c.get('url', '')}"
+                    )
         else:
             lines.append("_No actionable advice from recent coverage._")
-
-        # Brief rationale from 1–2 bullets
-        # if bullets:
-        #     lines += ["", "_Why I think so (from recent coverage):_"]
-        #     for b in bullets[:2]:
-        #         lines.append(f"• {b}")
-
-        # Compact sources (top 3)
-        if citations:
-            lines += ["", "**Sources:**"]
-            for c in citations[:3]:
-                lines.append(
-                    f"- {c.get('title', 'Source')} — {c.get('publishedAt', '')} — {c.get('url', '')}"
-                )
 
         return "\n".join(lines)
 
@@ -297,7 +294,6 @@ class Orchestrator:
         self, entity: str, since_days: int, limit: Optional[int] = None
     ):
         method = self.cfg["tools"]["retriever"]["news_search"]
-        print(self.cfg["tools"]["retriever"])
 
         # FIX: Map orchestrator params -> retriever params
         params = {
@@ -373,9 +369,13 @@ class Orchestrator:
             "summarizer", method, {"docs": docs, "max_bullets": max_bullets}
         )
 
-    def advisory_extract(self, summary: list[dict[str, Any]]):
+    def advisory_extract(
+        self, summary: list[dict[str, Any]], hnwi_info: dict[str, Any]
+    ):
         method = self.cfg["tools"]["advisory"]["advise"]
-        return self.registry.call("advisory", method, {"summary": summary})
+        return self.registry.call(
+            "advisory", method, {"summary": summary, "hnwi_info": hnwi_info}
+        )
 
     # nodes
     def _n_route(self, state: GraphState) -> GraphState:
@@ -632,16 +632,13 @@ class Orchestrator:
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
-        entity = state.entity.lower()
-        docs_list = state.docs if isinstance(state.docs, list) else []
-        if not docs_list or docs_list[0].get("person", "").lower() != entity:
-            state = self._n_retrieve(state)
+        if state.meta["needs_clarification"]:
+            return state
         summ_list = state.summary if isinstance(state.summary, list) else []
-        if not summ_list or summ_list[0].get("person", "").lower() != entity:
-            state = self._n_summarize(state)
+        hnwi_info = self.storage.get_hnwi_info(state.entity)
 
         try:
-            state.signals = self.advisory_extract(summ_list)
+            state.signals = self.advisory_extract(summ_list, hnwi_info)
             self.logger.log(
                 level="INFO",
                 event="advisory_extracted",
@@ -651,14 +648,13 @@ class Orchestrator:
                 meta={"signals_count": len(state.signals)},
             )
         except MCPToolError as e:
-            state.signals = [
-                {
-                    "kind": "INTEREST",
-                    "tag": "(advisory unavailable)",
-                    "confidence": 0.0,
-                    "error": str(e),
-                }
-            ]
+            state.signals = {
+                "hnwi_name": None,
+                "articles_considered": [],
+                "advice": {},
+                "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
+            }
+
             self.logger.log(
                 level="ERROR",
                 event="advisory_extraction_failed",
@@ -762,7 +758,7 @@ class Orchestrator:
             len(out.get("docs", [])) if isinstance(out.get("docs", []), list) else 0
         )
         summary = out.get("summary", {})
-        signals = out.get("signals", [])
+        signals = out.get("signals", {})
         rendered = out.get("rendered")
         intent = out.get("intent", "")
         meta = out.get("meta", {}) or {}
