@@ -1,6 +1,7 @@
 import hashlib
 import re
 import sys
+from typing import Any
 
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
@@ -224,3 +225,35 @@ class StorageMCP:
         ]
 
         return recent_articles
+
+    def get_hnwi_info(self, person: str) -> dict[str, Any]:
+        """
+        Retrieve background information on a person from Wikipedia.
+
+        :param person: Name of the person
+        :return: Dictonary of background information on the person
+        """
+        if person == "":
+            return {}
+        container = self.db.get_container_client("hnwi")
+
+        # Query or the person
+        query = """
+        SELECT * FROM c
+        WHERE c.person = @person
+        """
+        params = [{"name": "@person", "value": person}]
+
+        result: dict[str, Any] = {}
+
+        try:
+            query_result = list(
+                container.query_items(
+                    query=query, parameters=params, enable_cross_partition_query=True
+                )
+            )
+        except exceptions.CosmosHttpResponseError as e:
+            print(f"[cosmos] Error finding hnwi: {e}", file=sys.stderr)
+        if query_result:
+            result = query_result[0]
+        return result

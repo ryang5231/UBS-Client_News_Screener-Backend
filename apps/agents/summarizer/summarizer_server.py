@@ -33,22 +33,10 @@ def summarize_article(article_text: str, title: str) -> dict:
         "Content-Type": "application/json",
     }
 
-    prompt = f"""
-    You are a helpful summarizer. Summarize the following article in a few sentences
-    and return the result as a JSON object with the following fields exactly:
-
-    - summary_text (String): short summary of the article
-    - model_type (String): the model you are using
-    - is_relevant (Boolean): true if the summary is relevant
-    - created_at (Timestamp): current UTC time in ISO format
-    - business_area (String): category of the article
-    - is_fact (Boolean): true if the content is factual
-
-    Title: {title}
-    Content: {article_text}
-
-    Return only valid JSON, no extra text.
-    """
+    with open(get_config_path("prompts.yaml")) as f:
+        prompts = yaml.safe_load(f)
+        prompt_template = prompts["summarizer_sys_prompt"]
+        prompt = prompt_template.format(title=title, article_text=article_text)
 
     payload = {
         "model": OPENROUTER_MODEL,

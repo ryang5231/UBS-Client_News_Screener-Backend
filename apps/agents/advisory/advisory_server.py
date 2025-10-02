@@ -11,7 +11,7 @@ import ssl
 import sys
 import traceback
 import time
-from typing import Dict
+from typing import Dict, Any
 import yaml
 
 certifi.where()
@@ -19,6 +19,24 @@ ssl_context = ssl.create_default_context(cafile=certifi.where())
 
 # Load environment variables
 load_dotenv()
+
+
+class AdvisoryError(Exception):
+    """Base exception for advisory operations"""
+
+    pass
+
+
+class InvalidParameterError(AdvisoryError):
+    """Raised when parameters are invalid or missing"""
+
+    pass
+
+
+class InvalidArticleFormatError(AdvisoryError):
+    """Raised when article format is invalid"""
+
+    pass
 
 
 # -------------------------
@@ -35,11 +53,13 @@ class OpenRouterAdvisoryModel:
         }
         self.logger = logging.getLogger("LoggerMCP")
 
-    def extract_sentiments(self, articles: str, person: str) -> Dict:
+    def extract_sentiments(self, articles: str, person: str, hnwi_info: dict) -> Dict:
         with open(get_config_path("prompts.yaml")) as f:
             prompts = yaml.safe_load(f)
             prompt_template = prompts["advisory_sys_prompt"]
-            prompt = prompt_template.format(person=person, text=articles)
+            prompt = prompt_template.format(
+                person=person, text=articles, hnwi_info=hnwi_info
+            )
 
         payload = {
             "model": self.model,
@@ -103,20 +123,27 @@ def generate_advice(
     # TODO: Resolve the mypy error here
     params: dict,
     openrouter_api_key: str,
-):
+) -> Dict:
+    """Generate advice from news articles about a person."""
+    # First, sanitize params to handle ItemPaged objects
     results = None
     # logger.debug("[Advi. MCP] Processing articles...")
-    if not params.get("summary"):
-        # logger.error("[Advi. MCP] Invalid parameter format: %s", params)
-        return None
+    expected_params = ["summary", "hnwi_info"]
+    for param in expected_params:
+        if not params.get(param):
+            # logger.error("[Advi. MCP] Invalid parameter format: %s", params)
+            raise InvalidParameterError(
+                f"Missing/Empty '{param}' parameter in request. "
+                "Expected format: {'summary': [...], 'hnwi_info': [...]}"
+            )
 
     news_articles = params.get("summary")
-    if not news_articles:
-        return None
 
     # Tell mypy that news_articles is a list of dicts
     if not isinstance(news_articles, list):
-        return None
+        raise InvalidArticleFormatError(
+            f"Expected 'summary' to be a list, got {type(news_articles).__name__}"
+        )
 
     hnwi_name = (
         news_articles[0].get("person", "Unknown") if news_articles else "Unknown"
@@ -137,8 +164,10 @@ def generate_advice(
     # logger.debug("[Advi. MCP] Using %d articles on %s for advice...",
     # len(news_articles), hnwi_name)
 
+    hnwi_info: Dict[str, Any] = params.get("hnwi_info") or {}
+
     model = OpenRouterAdvisoryModel(openrouter_api_key)
-    summary_result = model.extract_sentiments(combined_text, hnwi_name)
+    summary_result = model.extract_sentiments(combined_text, hnwi_name, hnwi_info)
 
     if summary_result["success"]:
         results = {
@@ -147,10 +176,13 @@ def generate_advice(
             "advice": summary_result,
             "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
         }
-    # else:
-    # logger.warning("[Advi. MCP] Failed to use articles to advise on"
-    # " %s: %s",
-    # hnwi_name, summary_result.get('error'))
+    else:
+        # logger.warning("[Advi. MCP] Failed to use articles to advise on"
+        # " %s: %s",
+        # hnwi_name, summary_result.get('error'))
+        raise AdvisoryError(
+            f"Failed to generate advice for {hnwi_name}: {summary_result.get('error')}"
+        )
 
     # logger.debug("[Advi. MCP] Finished processing articles.")
     # TODO: Write advice to db, only if the advice is based off different sources
@@ -178,7 +210,7 @@ def main(openrouter_api_key):
                 result = fn(msg.get("params", {}), openrouter_api_key)
                 sys.stdout.write(json.dumps(result) + "\n")
             sys.stdout.flush()
-        except Exception as e:
+        except (InvalidParameterError, InvalidArticleFormatError, AdvisoryError) as e:
             # logger.error("[Advi. MCP] Failed to run: %s", e, exc_info=True)
             err_response = {
                 "error": str(e),
