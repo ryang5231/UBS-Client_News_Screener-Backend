@@ -82,7 +82,7 @@ def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
     return {
         "intent": "smalltalk",
         "slots": {"entity": "", "time_window": {"since_days": 7}},
-        "needs_clarification": True,
+        "needs_clarification": False,
     }
 
 
@@ -542,11 +542,31 @@ class Orchestrator:
             routed.get("needs_clarification", False)
         )
 
-        # Memory fallback for entity
+        # Memory fallback for entity: only for entity-driven intents
+        entity_intents = {
+            "news_lookup",
+            "advisory_query",
+            "summarize",
+            "financial_lookup",
+            "hitl",
+        }
         mem_entity = (self._session_mem or {}).get("entity")
-        if not state.entity and mem_entity:
+
+        if (not state.entity) and (state.intent in entity_intents) and mem_entity:
             state.entity = (mem_entity or "").lower()
             state.meta["used_memory_entity"] = True
+            print(
+                f"[DEBUG] Route: applied memory entity='{state.entity}' for intent={state.intent}"
+            )
+        else:
+            # Do not leak memory entity into smalltalk/admin
+            if mem_entity and state.intent not in entity_intents:
+                print(
+                    f"[DEBUG] Route: not applying memory entity for intent={state.intent}"
+                )
+            # Ensure the flag isn't left over from a previous turn
+            if "used_memory_entity" in state.meta:
+                del state.meta["used_memory_entity"]
 
         print(
             f"[DEBUG] Route->State: intent={state.intent}, entity='{state.entity}', symbol='{state.symbol}', since_days={state.since_days}, needs_clar={state.meta.get('needs_clarification')}"
@@ -554,12 +574,13 @@ class Orchestrator:
         return state
 
     def _n_clarify_entity(self, state: GraphState) -> GraphState:
+        # Only clarify for the entity-based flows
+        if state.intent not in {"news_lookup", "advisory_query", "summarize"}:
+            return state
+
         if not state.entity:
             state.meta["needs_clarification"] = True
-            # Optionally, you could set a rendered message immediately
             state.rendered = "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
-            # Skip downstream agent calls by clearing intent if you want
-            # state.intent = "smalltalk"
             self.logger.log(
                 level="INFO",
                 event="clarification_needed",
@@ -575,6 +596,9 @@ class Orchestrator:
         - For financial_lookup, call financial retriever and persist.
         - For news/advisory/summarize, try Cosmos first then retriever MCP.
         """
+        if state.intent == "smalltalk":
+            print("[DEBUG] Retrieve: skipped (smalltalk)")
+            return state
         if not state.intent or not (state.entity or state.symbol):
             return state
 
@@ -680,6 +704,9 @@ class Orchestrator:
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
+        if state.intent not in {"news_lookup", "advisory_query", "summarize"}:
+            print("[DEBUG] Summarize: skipped (intent not summarizable)")
+            return state
         if not state.entity or not state.docs:
             return state
 
@@ -772,6 +799,9 @@ class Orchestrator:
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
+        if state.intent != "advisory_query":
+            print(f"[DEBUG] Advisory: skipped (intent={state.intent})")
+            return state
         if state.meta["needs_clarification"]:
             print("[DEBUG] Advisory: skipped (needs_clarification=True)")
             return state
@@ -819,6 +849,43 @@ class Orchestrator:
 
     def _n_render(self, state: GraphState) -> GraphState:
         print(f"[DEBUG] Render: intent={state.intent}, entity={state.entity}")
+
+        # --- Smalltalk render path ---
+        if state.intent == "smalltalk":
+            try:
+                smalltalk_system = (
+                    prompt_template.get("smalltalk_sys_prompt")
+                    or "You are a friendly assistant."
+                )
+                if self.llm and hasattr(self.llm, "chat_text"):
+                    reply = self.llm.chat_text(smalltalk_system, state.text)
+                else:
+                    # Fallback string from prompts.yaml
+                    reply = (
+                        prompt_template.get("smalltalk_fallback_text")
+                        or "Hi there! How can I help with news, financials, or advice today?"
+                    )
+            except Exception as e:
+                print(f"[DEBUG] Smalltalk LLM failed: {e}")
+                reply = (
+                    prompt_template.get("smalltalk_fallback_text")
+                    or "Hi there! How can I help with news, financials, or advice today?"
+                )
+
+            state.rendered = reply
+            self.logger.log(
+                level="INFO",
+                event="render_completed",
+                session_id=self._session_id or "default",
+                intent=state.intent,
+                entity=state.entity,
+                meta={"bullets_count": 0, "citations_count": 0},
+            )
+            print(
+                f"[DEBUG] Render(smalltalk): done, text_len={len(state.rendered or '')}"
+            )
+            return state
+
         bullets, citations = [], []
 
         if isinstance(state.summary, list):
