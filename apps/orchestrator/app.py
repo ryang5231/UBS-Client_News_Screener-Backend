@@ -35,8 +35,24 @@ orchestrator_sys_prompt = prompt_template["orchestrator_sys_prompt"]
 INTENT_SYSTEM = orchestrator_sys_prompt
 
 
-def llm_route(llm, user_text: str) -> dict:
-    return llm.chat_json(INTENT_SYSTEM, f"Classify this: {user_text}")
+def llm_route(
+    llm,
+    user_text: str,
+    prev_intent: Optional[str] = None,
+    prev_entity: Optional[str] = None,
+) -> dict:
+    ctx = f"Previous intent={prev_intent or ''}; previous entity={prev_entity or ''}."
+    # Tell the router to treat short follow-ups as HITL decisions when prior intent was advisory
+    followup_hint = (
+        "If the user is giving a follow-up decision such as 'looks good', 'approve', "
+        "'reject', or 'reject and rerun', and the previous intent was advisory_query, "
+        "return intent='hitl' and set slots.hitl.decision to 'approve'|'reject'|'rerun' accordingly. "
+        "Use the previous entity if the user didn't give a new one."
+    )
+
+    return llm.chat_json(
+        INTENT_SYSTEM, f"{ctx}\n{followup_hint}\nClassify this: {user_text}"
+    )
 
 
 def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
@@ -401,10 +417,18 @@ class Orchestrator:
 
     # nodes
     def _n_route(self, state: GraphState) -> GraphState:
+        prev_intent = (self._session_mem or {}).get("last_intent")
+        prev_entity = (self._session_mem or {}).get("last_entity")
+
         routed = None
         if self.llm:
             try:
-                routed = llm_route(self.llm, state.text)
+                routed = llm_route(
+                    self.llm,
+                    state.text,
+                    prev_intent=prev_intent,
+                    prev_entity=prev_entity,
+                )
             except LLMError as e:
                 self.logger.log(
                     level="ERROR",
@@ -413,8 +437,65 @@ class Orchestrator:
                     user_input=state.text,
                     error=str(e),
                 )
+
         if not routed:
             routed = route_intent_regex(state.text, self.routes_cfg)
+
+        # --- Guardrail for short follow-ups when the prior turn was advisory
+        text_l = state.text.strip().lower()
+        if (
+            routed.get("intent") in {"admin", "smalltalk"}
+            and prev_intent == "advisory_query"
+        ):
+            if any(
+                k in text_l
+                for k in [
+                    "looks good",
+                    "approve",
+                    "approved",
+                    "ship it",
+                    "ok good",
+                    "alright good",
+                ]
+            ):
+                routed = {
+                    "intent": "hitl",
+                    "slots": {
+                        "entity": prev_entity or "",
+                        "symbol": "",
+                        "time_window": {
+                            "since_days": self.cfg["defaults"]["time_window_days"]
+                        },
+                        "hitl": {"decision": "approve", "patch": "", "insight_id": ""},
+                    },
+                    "needs_clarification": False,
+                }
+            elif "reject" in text_l and "rerun" in text_l:
+                routed = {
+                    "intent": "hitl",
+                    "slots": {
+                        "entity": prev_entity or "",
+                        "symbol": "",
+                        "time_window": {
+                            "since_days": self.cfg["defaults"]["time_window_days"]
+                        },
+                        "hitl": {"decision": "rerun", "patch": "", "insight_id": ""},
+                    },
+                    "needs_clarification": False,
+                }
+            elif "reject" in text_l:
+                routed = {
+                    "intent": "hitl",
+                    "slots": {
+                        "entity": prev_entity or "",
+                        "symbol": "",
+                        "time_window": {
+                            "since_days": self.cfg["defaults"]["time_window_days"]
+                        },
+                        "hitl": {"decision": "reject", "patch": "", "insight_id": ""},
+                    },
+                    "needs_clarification": False,
+                }
 
         self.logger.log(
             level="INFO",
@@ -424,45 +505,52 @@ class Orchestrator:
             intent=routed.get("intent"),
             entity=routed.get("slots", {}).get("entity"),
         )
-
         print(f"[DEBUG] Routed intent: {routed}")  # DEBUG
 
         state.intent = routed.get("intent", "smalltalk")
-        slots = routed.get("slots", {})
+        slots = routed.get("slots", {}) or {}
 
+        # HITL slots (if any)
         hitl = slots.get("hitl") if isinstance(slots.get("hitl"), dict) else None
         if hitl:
             state.hitl_decision = hitl.get("decision")
             state.hitl_patch = hitl.get("patch")
             state.insight_id = hitl.get("insight_id")
-            print(
-                f"[DEBUG] Routed HITL: decision={state.hitl_decision}, has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}"
-            )
+        print(
+            f"[DEBUG] Routed HITL: decision={state.hitl_decision}, has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}"
+        )
 
-        # Entity (news flow)
+        # Entity
         state.entity = (slots.get("entity") or "").strip().lower()
 
-        # Financial symbol
+        # Financial symbol (fallback: last token)
         if state.intent == "financial_lookup":
-            # If no slot extraction, fallback: use last word in query
             state.symbol = (
                 slots.get("symbol", "").strip() or state.text.split()[-1].upper()
             )
             print(f"[DEBUG] Detected symbol: {state.symbol}")
 
+        # Time window
         state.since_days = int(
-            slots.get("time_window", {}).get(
+            (slots.get("time_window") or {}).get(
                 "since_days", self.cfg["defaults"]["time_window_days"]
             )
         )
-        state.meta["needs_clarification"] = routed.get("needs_clarification", False)
 
-        # Memory fallback
-        mem_entity = self._session_mem.get("entity")
+        # Clarification flag
+        state.meta["needs_clarification"] = bool(
+            routed.get("needs_clarification", False)
+        )
+
+        # Memory fallback for entity
+        mem_entity = (self._session_mem or {}).get("entity")
         if not state.entity and mem_entity:
-            state.entity = mem_entity.lower()
+            state.entity = (mem_entity or "").lower()
             state.meta["used_memory_entity"] = True
 
+        print(
+            f"[DEBUG] Route->State: intent={state.intent}, entity='{state.entity}', symbol='{state.symbol}', since_days={state.since_days}, needs_clar={state.meta.get('needs_clarification')}"
+        )
         return state
 
     def _n_clarify_entity(self, state: GraphState) -> GraphState:
@@ -932,6 +1020,9 @@ class Orchestrator:
         # Update and persist session memory
         if entity:
             self._session_mem["entity"] = entity
+        # Track last intent/entity for follow-up turns
+        self._session_mem["last_intent"] = intent
+        self._session_mem["last_entity"] = entity
         self.sessions.set(session_id, self._session_mem, ttl_seconds=self._ttl)
 
         # If a node didn’t set `rendered`, render here from summary
