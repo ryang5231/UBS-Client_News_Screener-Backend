@@ -107,8 +107,7 @@ def render_chat(result: dict) -> str:
     since_days = result.get("since_days", 7)
 
     if intent == "financial_lookup":
-        fin = result.get("financials", {})
-
+        fin = result.get("fin_info", {}).get("data")
         # if no financials, use mock fallback
         if not fin:
             fin = {
@@ -117,13 +116,14 @@ def render_chat(result: dict) -> str:
                 "net_income": 93736000000,
                 "total_assets": 364980000000,
             }
-            result["symbol"] = "MOCK AAPL"
+            result["symbol"] = "AAPL"
 
-        symbol = result.get("symbol", "UNKNOWN")
-        fy = fin.get("fiscal_year", "N/A")
-        rev = fin.get("revenue")
-        ni = fin.get("net_income")
-        ta = fin.get("total_assets")
+        symbol = fin.get("symbol", "UNKNOWN")
+        income_statement = fin.get("income_statement")
+        fy = income_statement.get("fiscal_date", "N/A")
+        rev = income_statement.get("totalRevenue")
+        ni = income_statement.get("netIncome")
+        ta = fin.get("balance_sheet").get("totalAssets")
 
         rev_str = f"${rev / 1e9:.0f}B" if isinstance(rev, (int, float)) else rev
         ni_str = f"${ni / 1e9:.1f}B" if isinstance(ni, (int, float)) else ni
@@ -684,6 +684,23 @@ class Orchestrator:
             bullets = state.summary.get("bullets", [])
             citations = state.summary.get("citations", [])
 
+        # proper narrowing of fin_info for mypy
+        # TODO: fin_info is heavily nested, make sure we have proper formating in sprint 5
+        fin_info: Dict[str, Any] = {}
+        if state.intent == "financial_lookup":
+            if (
+                isinstance(state.docs, list)
+                and state.docs
+                and isinstance(state.docs[0], dict)
+            ):
+                d0 = state.docs[0]
+                if isinstance(d0.get("results"), list) and d0["results"]:
+                    fin_info = d0["results"][0]  # typical shape
+                elif isinstance(d0.get("data"), dict):
+                    fin_info = d0  # already normalized
+                else:
+                    fin_info = d0
+
         result = {
             "intent": state.intent,
             "entity": state.entity,
@@ -692,6 +709,7 @@ class Orchestrator:
             "citations": citations,
             "signals": state.signals,
             "confidence": None,  # could compute avg confidence if available
+            "fin_info": fin_info,
         }
 
         state.rendered = render_chat(result)
