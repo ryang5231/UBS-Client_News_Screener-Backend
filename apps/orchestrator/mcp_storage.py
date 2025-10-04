@@ -22,7 +22,10 @@ CONTAINER_CONFIG = {
     },
     "logs": {"id_fields": ["id"], "partition_key": "session_id"},
     "hnwi": {"id_fields": ["person"], "partition_key": "person"},
-    "insights": {"id_fields": ["id"], "partition_key": "person"},
+    "insights": {
+        "id_fields": ["hnwi_name", "updated_at"],
+        "partition_key": "hnwi_name",
+    },
 }
 
 
@@ -85,14 +88,6 @@ class StorageMCP:
             "partition_key", "source"
         )
         partition_key_value = clean_item.get(partition_key_field, "unknown")
-
-        # Debug info
-        print(f"[DEBUG] Checking Cosmos DB for container: {container_name}")
-        print(f"[DEBUG] Generated ID: {clean_item['id']}")
-        print(f"[DEBUG] Partition key ({partition_key_field}): {partition_key_value}")
-        print(
-            f"[DEBUG] Item content preview: {str(clean_item)[:200]}"
-        )  # first 200 chars
 
         try:
             stored_item = container.read_item(

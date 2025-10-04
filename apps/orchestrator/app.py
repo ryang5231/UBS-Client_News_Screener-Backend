@@ -826,9 +826,13 @@ class Orchestrator:
                     else -1
                 },
             )
+            self.storage.save_to_container(
+                state.signals, "insights", check_duplicate=False
+            )
             print(
                 f"[DEBUG] Advisory: extracted signals type={type(state.signals).__name__}"
             )
+
         except MCPToolError as e:
             state.signals = {
                 "hnwi_name": None,
@@ -984,42 +988,13 @@ class Orchestrator:
             else:
                 state.signals = patched
 
-        # Build an insight record (no hard-coded defaults)
-        insight_record = {
-            "id": state.insight_id or None,
-            "person": state.entity or None,
-            "decision": state.hitl_decision or None,
-            "patch": state.hitl_patch if state.hitl_patch is not None else None,
-            "advice": patched,
-            "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "session_id": self._session_id or None,
-            "source_intent": state.intent,
-        }
-
-        # Persist to "insights" container (mock-friendly)
-        try:
-            self.storage.save_to_container(
-                [insight_record], "insights", check_duplicate=False
-            )
-            print(f"[DEBUG] HITL: saved to 'insights' (decision={state.hitl_decision})")
-
             self.logger.log(
                 level="INFO",
-                event="hitl_saved",
+                event="hitl",
                 session_id=self._session_id or "default",
                 intent=state.intent,
                 entity=state.entity,
-                meta={"decision": state.hitl_decision, "insight_id": state.insight_id},
-            )
-        except Exception as e:
-            print(f"[DEBUG] HITL: save failed: {e}")
-            self.logger.log(
-                level="ERROR",
-                event="hitl_save_failed",
-                session_id=self._session_id or "default",
-                intent=state.intent,
-                entity=state.entity,
-                error=str(e),
+                meta={"decision": state.hitl_decision},
             )
 
         return state
