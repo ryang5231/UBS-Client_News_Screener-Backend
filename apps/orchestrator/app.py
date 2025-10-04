@@ -95,6 +95,9 @@ class GraphState:
     signals: Dict[str, Any] = field(default_factory=dict)
     meta: Dict[str, Any] = field(default_factory=dict)
     rendered: Optional[str] = None
+    hitl_decision: Optional[str] = None  # "approve" | "reject" | "rerun"
+    hitl_patch: Optional[Union[str, Dict[str, Any]]] = None  # JSON string or dict
+    insight_id: Optional[str] = None
 
 
 def render_chat(result: dict) -> str:
@@ -377,6 +380,25 @@ class Orchestrator:
             "advisory", method, {"summary": summary, "hnwi_info": hnwi_info}
         )
 
+    def _apply_patch(
+        self, original: Dict[str, Any], patch: Union[str, Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """
+        Shallow merge for safety: updates top-level keys only.
+        Accepts dict or JSON string; returns a new merged dict.
+        """
+        base = dict(original or {})
+        if patch is None:
+            return base
+        try:
+            to_merge = json.loads(patch) if isinstance(patch, str) else dict(patch)
+        except Exception:
+            # If patch is malformed, keep original intact
+            return base
+        for k, v in to_merge.items():
+            base[k] = v
+        return base
+
     # nodes
     def _n_route(self, state: GraphState) -> GraphState:
         routed = None
@@ -407,6 +429,15 @@ class Orchestrator:
 
         state.intent = routed.get("intent", "smalltalk")
         slots = routed.get("slots", {})
+
+        hitl = slots.get("hitl") if isinstance(slots.get("hitl"), dict) else None
+        if hitl:
+            state.hitl_decision = hitl.get("decision")
+            state.hitl_patch = hitl.get("patch")
+            state.insight_id = hitl.get("insight_id")
+            print(
+                f"[DEBUG] Routed HITL: decision={state.hitl_decision}, has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}"
+            )
 
         # Entity (news flow)
         state.entity = (slots.get("entity") or "").strip().lower()
@@ -450,10 +481,29 @@ class Orchestrator:
         return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
+        """
+        Retrieve phase for all intents.
+        - If HITL says 'rerun', force advisory flow.
+        - For financial_lookup, call financial retriever and persist.
+        - For news/advisory/summarize, try Cosmos first then retriever MCP.
+        """
         if not state.intent or not (state.entity or state.symbol):
             return state
 
-        # --- NEW: Financial data flow
+        # HITL -> fresh advisory run
+        hitl_rerun = state.intent == "hitl" and state.hitl_decision == "rerun"
+        if hitl_rerun:
+            print(
+                f"[DEBUG] HITL rerun requested; forcing advisory flow for entity={state.entity}"
+            )
+            state.meta["was_hitl_rerun"] = True
+            state.intent = "advisory_query"
+
+        print(
+            f"[DEBUG] Retrieve: intent={state.intent}, entity={state.entity}, symbol={state.symbol}"
+        )
+
+        # --- Financial lookup flow ---
         if state.intent == "financial_lookup":
             raw_response = self.retriever_financials(state.symbol)
 
@@ -469,18 +519,20 @@ class Orchestrator:
             if isinstance(raw_response, dict):
                 state.docs = [raw_response]  # wrap single JSON into list
 
-                # --- Save to Cosmos DB ---
+                # Persist into Cosmos DB (container: financials)
                 for doc in state.docs:
                     doc["symbol"] = state.symbol
-                self.storage.save_to_container(state.docs, "financials", False)
-
+                self.storage.save_to_container(
+                    state.docs, "financials", check_duplicate=False
+                )
             else:
                 state.docs = []
             return state
 
-        # --- News/advisory flow ---
+        # --- News / Advisory / Summarize flow ---
         if state.intent in {"news_lookup", "advisory_query", "summarize"}:
-            # Check Cosmos DB first
+            # 1) Try Cosmos DB first
+            print("[DEBUG] Checking Cosmos DB for container: articles")
             recent_articles = self.storage.get_recent_articles(
                 person=state.entity, recent_days=state.since_days
             )
@@ -497,19 +549,17 @@ class Orchestrator:
                 )
                 return state
 
-            # If no recent articles, call retriever MCP
+            # 2) Fall back to retriever MCP
             raw_response = self.retriever_search(
                 state.entity, state.since_days, limit=None
             )
 
             if isinstance(raw_response, dict) and "results" in raw_response:
                 results = raw_response["results"]
-
-                # Extract and attach
                 state.docs = results.get("articles", [])
                 profiles = results.get("profiles", [])
 
-                # --- Save profiles to Cosmos DB ---
+                # Save profiles if present
                 if profiles:
                     try:
                         self.storage.save_to_container(profiles, "hnwi")
@@ -535,8 +585,10 @@ class Orchestrator:
                 state.docs = raw_response
             else:
                 state.docs = []
+
             return state
 
+        # For any other intent, no retrieval
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
@@ -633,9 +685,14 @@ class Orchestrator:
 
     def _n_advisory(self, state: GraphState) -> GraphState:
         if state.meta["needs_clarification"]:
+            print("[DEBUG] Advisory: skipped (needs_clarification=True)")
             return state
+
         summ_list = state.summary if isinstance(state.summary, list) else []
         hnwi_info = self.storage.get_hnwi_info(state.entity)
+        print(
+            f"[DEBUG] Advisory: entity={state.entity}, summaries={len(summ_list)}, hnwi_info={'yes' if hnwi_info else 'no'}"
+        )
 
         try:
             state.signals = self.advisory_extract(summ_list, hnwi_info)
@@ -645,7 +702,14 @@ class Orchestrator:
                 session_id=self._session_id or "default",
                 intent="advisory_query",
                 entity=state.entity,
-                meta={"signals_count": len(state.signals)},
+                meta={
+                    "signals_count": len(state.signals)
+                    if isinstance(state.signals, dict)
+                    else -1
+                },
+            )
+            print(
+                f"[DEBUG] Advisory: extracted signals type={type(state.signals).__name__}"
             )
         except MCPToolError as e:
             state.signals = {
@@ -654,7 +718,6 @@ class Orchestrator:
                 "advice": {},
                 "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
             }
-
             self.logger.log(
                 level="ERROR",
                 event="advisory_extraction_failed",
@@ -663,9 +726,11 @@ class Orchestrator:
                 entity=state.entity,
                 error=str(e),
             )
+            print(f"[DEBUG] Advisory: failed error={e}")
         return state
 
     def _n_render(self, state: GraphState) -> GraphState:
+        print(f"[DEBUG] Render: intent={state.intent}, entity={state.entity}")
         bullets, citations = [], []
 
         if isinstance(state.summary, list):
@@ -684,8 +749,6 @@ class Orchestrator:
             bullets = state.summary.get("bullets", [])
             citations = state.summary.get("citations", [])
 
-        # proper narrowing of fin_info for mypy
-        # TODO: fin_info is heavily nested, make sure we have proper formating in sprint 5
         fin_info: Dict[str, Any] = {}
         if state.intent == "financial_lookup":
             if (
@@ -695,11 +758,15 @@ class Orchestrator:
             ):
                 d0 = state.docs[0]
                 if isinstance(d0.get("results"), list) and d0["results"]:
-                    fin_info = d0["results"][0]  # typical shape
+                    fin_info = d0["results"][0]
                 elif isinstance(d0.get("data"), dict):
-                    fin_info = d0  # already normalized
+                    fin_info = d0
                 else:
                     fin_info = d0
+
+        print(
+            f"[DEBUG] Render: bullets={len(bullets)}, citations={len(citations)}, fin_info={'yes' if fin_info else 'no'}"
+        )
 
         result = {
             "intent": state.intent,
@@ -708,7 +775,7 @@ class Orchestrator:
             "bullets": bullets,
             "citations": citations,
             "signals": state.signals,
-            "confidence": None,  # could compute avg confidence if available
+            "confidence": None,
             "fin_info": fin_info,
         }
 
@@ -721,6 +788,85 @@ class Orchestrator:
             entity=state.entity,
             meta={"bullets_count": len(bullets), "citations_count": len(citations)},
         )
+        print(
+            f"[DEBUG] Render: done, text_len={len(state.rendered) if isinstance(state.rendered, str) else -1}"
+        )
+        return state
+
+    def _n_hitl(self, state: GraphState) -> GraphState:
+        """
+        If user supplied HITL inputs (decision/patch), apply them to the current advisory
+        signals and persist an 'insight' record (mock-friendly via StorageMCP).
+        No defaults; does nothing unless HITL fields are present.
+        """
+        # Only run HITL if there is intent context and something to act on
+        if not (state.intent and (state.hitl_decision or state.hitl_patch)):
+            print("[DEBUG] HITL: no decision/patch provided; skipping")
+            return state
+
+        print(
+            f"[DEBUG] HITL: decision={state.hitl_decision}, has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}"
+        )
+
+        # Determine the source payload to patch (prefer advisory signals.advice if present)
+        advice = {}
+        if isinstance(state.signals, dict):
+            advice = (
+                state.signals.get("advice", {})
+                if isinstance(state.signals.get("advice"), dict)
+                else state.signals
+            )
+
+        # Apply shallow patch if provided
+        patched = (
+            self._apply_patch(advice, state.hitl_patch) if state.hitl_patch else advice
+        )
+
+        # Update in-memory signals (non-destructive)
+        if isinstance(state.signals, dict):
+            if "advice" in state.signals and isinstance(state.signals["advice"], dict):
+                state.signals["advice"] = patched
+            else:
+                state.signals = patched
+
+        # Build an insight record (no hard-coded defaults)
+        insight_record = {
+            "id": state.insight_id or None,
+            "person": state.entity or None,
+            "decision": state.hitl_decision or None,
+            "patch": state.hitl_patch if state.hitl_patch is not None else None,
+            "advice": patched,
+            "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "session_id": self._session_id or None,
+            "source_intent": state.intent,
+        }
+
+        # Persist to "insights" container (mock-friendly)
+        try:
+            self.storage.save_to_container(
+                [insight_record], "insights", check_duplicate=False
+            )
+            print(f"[DEBUG] HITL: saved to 'insights' (decision={state.hitl_decision})")
+
+            self.logger.log(
+                level="INFO",
+                event="hitl_saved",
+                session_id=self._session_id or "default",
+                intent=state.intent,
+                entity=state.entity,
+                meta={"decision": state.hitl_decision, "insight_id": state.insight_id},
+            )
+        except Exception as e:
+            print(f"[DEBUG] HITL: save failed: {e}")
+            self.logger.log(
+                level="ERROR",
+                event="hitl_save_failed",
+                session_id=self._session_id or "default",
+                intent=state.intent,
+                entity=state.entity,
+                error=str(e),
+            )
+
         return state
 
     def welcome(self, session_id: str = "default") -> Dict[str, Any]:
@@ -741,13 +887,15 @@ class Orchestrator:
         g.add_node("retrieve", self._n_retrieve)
         g.add_node("summarize", self._n_summarize)
         g.add_node("advisory", self._n_advisory)
+        g.add_node("hitl", self._n_hitl)
         g.add_node("render", self._n_render)
 
         g.add_edge("route", "clarify_entity")
         g.add_edge("clarify_entity", "retrieve")
         g.add_edge("retrieve", "summarize")
         g.add_edge("summarize", "advisory")
-        g.add_edge("advisory", "render")
+        g.add_edge("advisory", "hitl")
+        g.add_edge("hitl", "render")
         g.set_entry_point("route")
         g.set_finish_point("render")
         return g.compile()

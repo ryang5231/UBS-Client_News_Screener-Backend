@@ -2,6 +2,7 @@ import hashlib
 import re
 import sys
 from typing import Any
+import json
 
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ CONTAINER_CONFIG = {
     },
     "logs": {"id_fields": ["id"], "partition_key": "session_id"},
     "hnwi": {"id_fields": ["person"], "partition_key": "person"},
+    "insights": {"id_fields": ["id"], "partition_key": "person"},
 }
 
 
@@ -257,3 +259,45 @@ class StorageMCP:
         if query_result:
             result = query_result[0]
         return result
+
+    # TODO: change this mock implementation to actual (This is relevant for advisory)
+    def upsert_insights_mock(
+        self,
+        person: str,
+        advice: dict,
+        status: str,
+        session_id: str,
+        sink_container: str,
+    ) -> dict:
+        """
+        MOCK persistence for advisory insights. Writes a structured log record
+        into the 'logs' container so you can inspect saved advice without creating
+        an 'insights' container yet.
+        """
+        container = self.db.get_container_client(sink_container)
+
+        # content hash for reference
+        try:
+            canonical = json.dumps(advice, sort_keys=True, separators=(",", ":"))
+        except Exception:
+            canonical = str(advice)
+        import hashlib
+
+        advice_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        doc = {
+            "id": self.generate_id(f"insight_mock|{person}|{advice_hash}|{now_iso}"),
+            "session_id": session_id or "mock",
+            "level": "INFO",
+            "event": "insight_mock_saved",
+            "ts": now_iso,
+            "person": person or "unknown",
+            "status": status,  # approved|pending|rejected
+            "advice_hash": advice_hash,
+            "advice": advice,  # full payload for audit
+            "source": "chat",
+            "container": "mock",  # marks that this is not real insights store
+        }
+        container.upsert_item(doc)
+        return doc
