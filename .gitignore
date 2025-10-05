@@ -63,3 +63,4 @@ Thumbs.db
 # Ignore data folder
 data/
 apps/agents/advisory/results
+*.png
