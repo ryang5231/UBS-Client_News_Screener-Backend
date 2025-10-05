@@ -35,17 +35,14 @@ definitions:
             - pip install -r requirements.txt
             - pytest -v tests/
 
-    - step: &build_and_deploy_azure
-        name: Deploy Container on Azure
+    - step: &build_image
+        name: Build Docker Image
         image: docker:24.0.7
         caches:
             - pip
             - docker
         services: [docker]
         script:
-            - apk add --no-cache bash curl jq python3 py3-pip
-            - pip install --no-cache-dir --upgrade azure-cli
-
             - export DOCKER_BUILDKIT=0
             - echo "Login to Azure Container Registry"
             - docker login ubsfinalyearproject.azurecr.io -u ubsfinalyearproject -p "$ACR_PASSWORD"
@@ -55,10 +52,22 @@ definitions:
 
             - echo "Push Docker image"
             - docker push ubsfinalyearproject.azurecr.io/ubsfinalyearproject:latest
+            - echo "ubsfinalyearproject.azurecr.io/ubsfinalyearproject:latest" > image.txt
+        artifacts:
+            - image.txt
 
-            - echo "Update to Azure Web App"
-            - az containerapp update -g UBS-Final-Year-Project -n ubsfinalyearproject --image ubsfinalyearproject.azurecr.io/ubsfinalyearproject:latest
+    - step: &deploy_to_azure
+          name: Deploy
+          image: mcr.microsoft.com/azure-cli:latest
+          caches: []
+          script:
+            - IMAGE=$(cat image.txt)
 
+            - echo "Deploying image: $IMAGE"
+
+            - az account set --subscription "$AZURE_SUBSCRIPTION_ID"
+            - az containerapp update -g "UBS-Final-Year-Project" -n ubsfinalyearproject --image "$IMAGE"
+            - az containerapp show -g "UBS-Final-Year-Project" -n ubsfinalyearproject
 pipelines:
   pull-requests:
     "**":
@@ -68,4 +77,5 @@ pipelines:
 
   branches:
     "main":
-      - step: *build_and_deploy_azure
+      - step: *build_image
+      - step: *deploy_to_azure
