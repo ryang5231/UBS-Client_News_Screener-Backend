@@ -62,8 +62,7 @@ definitions:
           caches: []
           script:
             - IMAGE=$(cat image.txt)
-
-            - echo "Deploying image: $IMAGE"
+            - echo "Deploying the image"
 
             - az account set --subscription "$AZURE_SUBSCRIPTION_ID"
             - az containerapp update -g "UBS-Final-Year-Project" -n ubsfinalyearproject --image "$IMAGE"
