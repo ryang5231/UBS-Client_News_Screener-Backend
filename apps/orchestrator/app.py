@@ -443,10 +443,7 @@ class Orchestrator:
 
         # --- Guardrail for short follow-ups when the prior turn was advisory
         text_l = state.text.strip().lower()
-        if (
-            routed.get("intent") in {"admin", "smalltalk"}
-            and prev_intent == "advisory_query"
-        ):
+        if routed.get("intent") in {"smalltalk"} and prev_intent == "advisory_query":
             if any(
                 k in text_l
                 for k in [
@@ -1094,6 +1091,154 @@ class Orchestrator:
                 "session_id": session_id,
             },
         }
+
+        # This is only for evaluation purposes
+
+    def route_only(
+        self,
+        text: str,
+        session_id: str = "demo",
+        use_llm: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """
+        Run intent routing only. No retrieval, summarization, or advisory.
+        Returns a dict with intent, slots, and needs_clarification exactly
+        as your router would emit (including follow-up HITL guardrail).
+        """
+        self._session_id = session_id
+        # load existing session memory (for follow-ups)
+        self._session_mem = self.sessions.get(session_id) or {}
+
+        # Choose router
+        routed = None
+        router_allows_llm = self.cfg.get("routing", {}).get("use_llm", True)
+        use_llm_effective = router_allows_llm if use_llm is None else bool(use_llm)
+
+        if use_llm_effective and self.llm:
+            try:
+                routed = llm_route(
+                    self.llm,
+                    text,
+                    prev_intent=(self._session_mem or {}).get("last_intent"),
+                    prev_entity=(self._session_mem or {}).get("last_entity"),
+                )
+            except LLMError:
+                routed = None
+
+        if not routed:
+            routed = route_intent_regex(text, self.routes_cfg)
+
+        # Guardrail for short follow-ups (same logic as _n_route but without "admin")
+        prev_intent = (self._session_mem or {}).get("last_intent")
+        text_l = text.strip().lower()
+        if routed.get("intent") in {"smalltalk"} and prev_intent == "advisory_query":
+            if any(
+                k in text_l
+                for k in [
+                    "looks good",
+                    "approve",
+                    "approved",
+                    "ship it",
+                    "ok good",
+                    "alright good",
+                ]
+            ):
+                routed = {
+                    "intent": "hitl",
+                    "slots": {
+                        "entity": (self._session_mem or {}).get("last_entity") or "",
+                        "symbol": "",
+                        "time_window": {
+                            "since_days": self.cfg["defaults"]["time_window_days"]
+                        },
+                        "hitl": {"decision": "approve", "patch": "", "insight_id": ""},
+                    },
+                    "needs_clarification": False,
+                }
+            elif "reject" in text_l and "rerun" in text_l:
+                routed = {
+                    "intent": "hitl",
+                    "slots": {
+                        "entity": (self._session_mem or {}).get("last_entity") or "",
+                        "symbol": "",
+                        "time_window": {
+                            "since_days": self.cfg["defaults"]["time_window_days"]
+                        },
+                        "hitl": {"decision": "rerun", "patch": "", "insight_id": ""},
+                    },
+                    "needs_clarification": False,
+                }
+            elif "reject" in text_l:
+                routed = {
+                    "intent": "hitl",
+                    "slots": {
+                        "entity": (self._session_mem or {}).get("last_entity") or "",
+                        "symbol": "",
+                        "time_window": {
+                            "since_days": self.cfg["defaults"]["time_window_days"]
+                        },
+                        "hitl": {"decision": "reject", "patch": "", "insight_id": ""},
+                    },
+                    "needs_clarification": False,
+                }
+
+        # ---- Normalize slots to the expected schema
+        slots = dict(routed.get("slots") or {})
+        slots.setdefault("entity", "")
+        slots.setdefault("symbol", "")
+        tw = dict(slots.get("time_window") or {})
+        tw.setdefault("since_days", self.cfg["defaults"]["time_window_days"])
+        slots["time_window"] = tw
+        hitl = dict(slots.get("hitl") or {})
+        hitl.setdefault("decision", "")
+        hitl.setdefault("patch", "")
+        hitl.setdefault("insight_id", "")
+        slots["hitl"] = hitl
+
+        # Update memory with just what routing would store
+        intent = routed.get("intent") or ""
+        entity = slots.get("entity") or ""
+
+        # only persist entity if non-empty
+        if entity:
+            self._session_mem["entity"] = entity
+        self._session_mem["last_intent"] = intent
+        self._session_mem["last_entity"] = entity or self._session_mem.get(
+            "last_entity"
+        )
+
+        self.sessions.set(session_id, self._session_mem, ttl_seconds=self._ttl)
+
+        return {
+            "intent": intent,
+            "slots": slots,
+            "needs_clarification": bool(routed.get("needs_clarification", False)),
+        }
+
+    def route_only_batch(
+        self,
+        prompts: List[str],
+        session_id: str = "eval",
+        use_llm: Optional[bool] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Batch router: returns [{prompt, intent, slots, needs_clarification}]
+        Uses one shared session_id to allow follow-up guardrails to trigger
+        (good for testing HITL follow-up detection). For independent prompts,
+        pass unique session_ids per prompt.
+        """
+        results: List[Dict[str, Any]] = []
+        for p in prompts:
+            r = self.route_only(p, session_id=session_id, use_llm=use_llm)
+            results.append(
+                {
+                    "prompt": p,
+                    "intent": r["intent"],
+                    "slots": r["slots"],
+                    "needs_clarification": r["needs_clarification"],
+                }
+            )
+        return results
 
 
 def main():
