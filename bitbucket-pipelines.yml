@@ -64,7 +64,7 @@ definitions:
             - IMAGE=$(cat image.txt)
             - echo "Deploying the image"
 
-            - az account set --subscription "$AZURE_SUBSCRIPTION_ID"
+            - az account set --subscription dc025a0b-b2b2-4a10-9f7f-4d2098e49316
             - az containerapp update -g "UBS-Final-Year-Project" -n ubsfinalyearproject --image "$IMAGE"
             - az containerapp show -g "UBS-Final-Year-Project" -n ubsfinalyearproject
 pipelines:
