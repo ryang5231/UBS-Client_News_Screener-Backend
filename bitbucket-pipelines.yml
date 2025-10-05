@@ -42,6 +42,7 @@ definitions:
             - pip
         services: [docker]
         script:
+            - export DOCKER_BUILDKIT=0
             - echo "Login to Azure Container Registry"
             - docker login ubsfinalyearproject.azurecr.io -u ubsfinalyearproject -p "$ACR_PASSWORD"
 
