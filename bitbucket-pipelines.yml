@@ -35,8 +35,8 @@ definitions:
             - pip install -r requirements.txt
             - pytest -v tests/
 
-    - step: &build_image
-        name: Build Docker Image
+    - step: &build_and_push_image
+        name: Build and Push Docker Image to ACR
         image: docker:24.0.7
         caches:
             - pip
@@ -52,21 +52,8 @@ definitions:
 
             - echo "Push Docker image"
             - docker push ubsfinalyearproject.azurecr.io/ubsfinalyearproject:latest
-            - echo "ubsfinalyearproject.azurecr.io/ubsfinalyearproject:latest" > image.txt
-        artifacts:
-            - image.txt
 
-    - step: &deploy_to_azure
-          name: Deploy
-          image: mcr.microsoft.com/azure-cli:latest
-          caches: []
-          script:
-            - IMAGE=$(cat image.txt)
-            - echo "Deploying the image"
-
-            - az account set --subscription dc025a0b-b2b2-4a10-9f7f-4d2098e49316
-            - az containerapp update -g "UBS-Final-Year-Project" -n ubsfinalyearproject --image "$IMAGE"
-            - az containerapp show -g "UBS-Final-Year-Project" -n ubsfinalyearproject
+            - echo "Now go to CLI and update the Container App to use the new image"
 pipelines:
   pull-requests:
     "**":
@@ -74,7 +61,6 @@ pipelines:
       - step: *format
       - step: *tests
 
-  branches:
-    "main":
-      - step: *build_image
-      - step: *deploy_to_azure
+  tags:
+    "v*":
+      - step: *build_and_push_image
