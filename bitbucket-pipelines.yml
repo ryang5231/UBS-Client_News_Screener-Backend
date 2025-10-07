@@ -1,4 +1,5 @@
 image: python:3.12
+options: { docker: true }
 
 definitions:
   steps:
@@ -31,29 +32,28 @@ definitions:
             - python -V
             - pip install --upgrade pip
             - pip install -r requirements-dev.txt
+            - pip install -r requirements.txt
             - pytest -v tests/
 
-    - step: &build_push
-        name: Build Image
+    - step: &build_and_push_image
+        name: Build and Push Docker Image to ACR
+        image: docker:24.0.7
+        caches:
+            - pip
+            - docker
+        services: [docker]
         script:
-          - echo "[BUILD] Starting..."
-          - echo "[BUILD] Completed!"
+            - export DOCKER_BUILDKIT=0
+            - echo "Login to Azure Container Registry"
+            - docker login ubsfinalyearproject.azurecr.io -u ubsfinalyearproject -p "$ACR_PASSWORD"
 
-    - step: &deploy_azure
-        name: Deploy Container on Azure
-        script:
-          - echo "[DEPLOY] Starting..."
-          # - pipe: atlassian/azure-aca-deploy:0.1.4
-          #   variables:
-          #     AZURE_CLIENT: '<string>'
-          #     AZURE_CLIENT_SECRET: '<string>'
-          #     AZURE_TENANT_ID: '<string>'
-          #     AZURE_RESOURCE_GROUP: '<string>'
-          #     AZURE_CONTAINER_APP_NAME: '<string>'
-          #     CONFIG_PATH: '<string>'
-          #     AZURE_SUBSCRIPTION: '<string>' # Optional.
-          #     DEBUG: '<boolean>' # Optional.
-          - echo "[DEPLOY] Completed!"
+            - echo "Build Docker image"
+            - docker build -t ubsfinalyearproject.azurecr.io/ubsfinalyearproject:latest .
+
+            - echo "Push Docker image"
+            - docker push ubsfinalyearproject.azurecr.io/ubsfinalyearproject:latest
+
+            - echo "Now go to CLI and update the Container App to use the new image"
 
     - step: &mirror_github
         name: Mirror to GitHub
@@ -81,5 +81,4 @@ pipelines:
 
   tags:
     "v*":
-      - step: *build_push
-      - step: *deploy_azure
+      - step: *build_and_push_image
