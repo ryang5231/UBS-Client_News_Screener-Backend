@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
+from apps.orchestrator_http.comos_server import router as cosmos_router
 
 from apps.common.paths import (
     CONFIG_DIR,
@@ -34,6 +35,8 @@ if not CONFIG_DIR.exists():
     raise FileNotFoundError(
         f"Config directory not found at {CONFIG_DIR}. Please check your setup."
     )
+
+app.include_router(cosmos_router)
 
 # Singletons (load YAML + start MCP servers once)
 _mcp = load_yaml(get_config_path("mcp_servers.yaml"))

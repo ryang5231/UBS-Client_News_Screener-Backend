@@ -2,7 +2,6 @@ import hashlib
 import re
 import sys
 from typing import Any
-import json
 
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
@@ -255,44 +254,74 @@ class StorageMCP:
             result = query_result[0]
         return result
 
-    # TODO: change this mock implementation to actual (This is relevant for advisory)
-    def upsert_insights_mock(
-        self,
-        person: str,
-        advice: dict,
-        status: str,
-        session_id: str,
-        sink_container: str,
-    ) -> dict:
+    def get_all_hnwi_info(self) -> list[dict[str, Any]]:
         """
-        MOCK persistence for advisory insights. Writes a structured log record
-        into the 'logs' container so you can inspect saved advice without creating
-        an 'insights' container yet.
+        Retrieve all HNWI entries from the 'hnwi' container.
+        :return: List of dictionaries with HNWI info
         """
-        container = self.db.get_container_client(sink_container)
-
-        # content hash for reference
+        container = self.db.get_container_client("hnwi")
         try:
-            canonical = json.dumps(advice, sort_keys=True, separators=(",", ":"))
-        except Exception:
-            canonical = str(advice)
-        import hashlib
+            query_result = list(
+                container.query_items(
+                    query="SELECT * FROM c", enable_cross_partition_query=True
+                )
+            )
+        except exceptions.CosmosHttpResponseError as e:
+            print(f"[cosmos] Error retrieving all HNWI info: {e}", file=sys.stderr)
+            return []
 
-        advice_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return query_result
 
-        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        doc = {
-            "id": self.generate_id(f"insight_mock|{person}|{advice_hash}|{now_iso}"),
-            "session_id": session_id or "mock",
-            "level": "INFO",
-            "event": "insight_mock_saved",
-            "ts": now_iso,
-            "person": person or "unknown",
-            "status": status,  # approved|pending|rejected
-            "advice_hash": advice_hash,
-            "advice": advice,  # full payload for audit
-            "source": "chat",
-            "container": "mock",  # marks that this is not real insights store
-        }
-        container.upsert_item(doc)
-        return doc
+    def get_financial_data(self, symbol: str) -> dict[str, Any]:
+        """
+        Retrieve financial data for a given symbol from the 'financials' container.
+        :param symbol: Stock symbol, e.g., 'AAPL'
+        :return: Dictionary with financial data or empty dict if not found
+        """
+        if not symbol:
+            return {}
+
+        container = self.db.get_container_client("financials")
+
+        query = """
+        SELECT * FROM c
+        WHERE c.symbol = @symbol
+        """
+        params = [{"name": "@symbol", "value": symbol}]
+
+        try:
+            query_result = list(
+                container.query_items(
+                    query=query, parameters=params, enable_cross_partition_query=True
+                )
+            )
+        except exceptions.CosmosHttpResponseError as e:
+            print(
+                f"[cosmos] Error retrieving financial data for {symbol}: {e}",
+                file=sys.stderr,
+            )
+            return {}
+
+        return query_result[0] if query_result else {}
+
+    def get_all_financials_symbol(self) -> list[str]:
+        """
+        Retrieve all distinct stock symbols from the 'financials' container.
+        :return: List of unique symbols
+        """
+        container = self.db.get_container_client("financials")
+
+        query = """
+        SELECT DISTINCT c.symbol
+        FROM c
+        """
+
+        try:
+            query_result = list(
+                container.query_items(query=query, enable_cross_partition_query=True)
+            )
+            symbols = [item["symbol"] for item in query_result if "symbol" in item]
+            return symbols
+        except exceptions.CosmosHttpResponseError as e:
+            print(f"[cosmos] Error retrieving all symbols: {e}", file=sys.stderr)
+            return []
