@@ -86,15 +86,18 @@ class LoggerMCP:
         }
 
         # Print to console
-        console_message = (
-            (
-                f"{event} | entity={entity} intent={intent} latency={latency_ms}ms error={error}"
-            )
-            if not message
-            else (
-                f"{event} | {message} | entity={entity} intent={intent} latency={latency_ms}ms error={error}"
-            )
+        parts = [event]
+
+        if message:
+            parts.append(message)
+        parts.append(
+            f"entity={entity} intent={intent} latency={latency_ms}ms error={error}"
         )
+
+        if meta:
+            parts.append(str(meta))
+        console_message = " | ".join(parts)
+
         self.logger.log(
             getattr(logging, level.upper(), logging.INFO),
             console_message,
