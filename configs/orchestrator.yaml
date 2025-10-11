@@ -4,7 +4,13 @@ defaults:
   max_bullets: 5
 
 logging:
-  level: INFO
+  level: DEBUG
+  azure_container: logs
+  ignored_loggers:
+    - httpcore
+    - httpx
+    - urllib3.connectionpool
+    - azure.core.pipeline.policies.http_logging_policy
 
 routing:
   use_llm: true          # fallbacks to regex if LLM unavailable

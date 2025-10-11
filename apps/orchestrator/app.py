@@ -262,13 +262,27 @@ class Orchestrator:
         self.storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
         # --- Logger setup ---
+        level_str = orch_cfg.get("logging", {}).get("level").upper() or "INFO"
+        logging_level = getattr(logging, level_str, logging.INFO)
+        ignored_loggers = orch_cfg.get("logging", {}).get("ignored_loggers") or []
+        log_container = orch_cfg.get("logging", {}).get("azure_container") or "logs"
+
         self.logger = LoggerMCP(
-            storage=self.storage, container="logs", level=logging.INFO
+            storage=self.storage,
+            container=log_container,
+            level=logging_level,
+            ignored_loggers=ignored_loggers,
         )
 
         # MCP registry - resolve APP_CWD dynamically
         app_cwd = get_apps_dir()
-        print(f"[INFO] Using APP_CWD: {app_cwd}")
+        self.logger.log(
+            level="INFO",
+            event="app_dir_info",
+            intent="general_info",
+            entity=None,
+            message=f"Using APP_CWD: {app_cwd}",
+        )
         self.registry = MCPRegistry()
         for name, s in mcp_cfg.get("servers", {}).items():
             if not s.get("enabled", True):
@@ -289,9 +303,9 @@ class Orchestrator:
                     session_id=self._session_id or "default",
                     intent="fallback",
                     entity=None,  # or specify relevant entity if you have one
+                    message="[Orch-Router] LLM unavailable, fallback to regex",
                     meta={
-                        "message": "[Orch-Router] LLM unavailable, fallback to regex",
-                        "exception": str(e)[:200],  # optional: truncate if too long
+                        "exception": str(e),
                     },
                     exc_info=True,
                 )
@@ -371,13 +385,23 @@ class Orchestrator:
 
             return result
 
+        except MCPToolError as e:
+            self.logger.log(
+                level="ERROR",
+                event="financial_retrieval_mcp_tool_error",
+                session_id=self._session_id or "default",
+                intent="financial_lookup",
+                message=f"MCPToolError for {symbol.upper()}: {str(e)}",
+                error=str(e),
+            )
+            return {"error": str(e), "symbol": symbol.upper()}
         except Exception as e:
             self.logger.log(
                 level="ERROR",
-                event="financial_retrieval_failed",
+                event="financial_retrieval_generic_fail",
                 session_id=self._session_id or "default",
                 intent="financial_lookup",
-                entity=symbol.upper(),
+                message=f"Error for {symbol.upper()}: {str(e)}",
                 error=str(e),
             )
             return {"error": str(e), "symbol": symbol.upper()}
@@ -501,6 +525,7 @@ class Orchestrator:
             user_input=state.text,
             intent=routed.get("intent"),
             entity=routed.get("slots", {}).get("entity"),
+            message=f"Routed intent: {routed}",
         )
         print(f"[DEBUG] Routed intent: {routed}")  # DEBUG
 
@@ -525,7 +550,16 @@ class Orchestrator:
             state.symbol = (
                 slots.get("symbol", "").strip() or state.text.split()[-1].upper()
             )
-            print(f"[DEBUG] Detected symbol: {state.symbol}")
+            self.logger.log(
+                level="DEBUG",
+                event="symbol_detect",
+                session_id=self._session_id or "default",
+                user_input=state.text,
+                intent=routed.get("intent"),
+                entity=routed.get("slots", {}).get("entity"),
+                message=f"Detected symbol: {state.symbol}",
+            )
+            # print(f"[DEBUG] Detected symbol: {state.symbol}")
 
         # Time window
         state.since_days = int(
@@ -810,10 +844,17 @@ class Orchestrator:
         )
 
         try:
+            self.logger.log(
+                level="INFO",
+                event="advisory_extraction_start",
+                session_id=self._session_id or "default",
+                intent="advisory_extract",
+                entity=state.entity,
+            )
             state.signals = self.advisory_extract(summ_list, hnwi_info)
             self.logger.log(
                 level="INFO",
-                event="advisory_extracted",
+                event="advisory_extraction_success",
                 session_id=self._session_id or "default",
                 intent="advisory_query",
                 entity=state.entity,
