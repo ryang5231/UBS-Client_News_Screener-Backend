@@ -39,16 +39,16 @@ class MCPProcess:
         self.p: Optional[subprocess.Popen[str]] = None  # subprocess handle
 
         # --- Logger setup ---
-        level_str = orch_cfg["logging"]["level"].upper()
         cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
         cosmos_key = os.getenv("COSMOS_KEY", "")
         cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
-        level_str = orch_cfg["logging"]["level"].upper()
-        ignored_loggers = orch_cfg["logging"]["ignored_loggers"]
-        log_container = orch_cfg["logging"]["azure_container"]
+        level_str = orch_cfg.get("logging", {}).get("level").upper() or "INFO"
         logging_level = getattr(logging, level_str, logging.INFO)
+        ignored_loggers = orch_cfg.get("logging", {}).get("ignored_loggers") or []
+        log_container = orch_cfg.get("logging", {}).get("azure_container") or "logs"
+
         self.logger = LoggerMCP(
             storage=storage,
             container=log_container,
@@ -199,9 +199,9 @@ class MCPProcess:
         if not isinstance(data, dict):
             self.logger.log(
                 level="ERROR",
-                event=f"mcp_client_{self.name}_non_obj_resp",
+                event=f"mcp_client_{self.name}_non_dict_resp",
                 intent="mcp_rpc",
-                message=f"{self.name} returned non-object response: {data}",
+                message=f"{self.name} returned {type(data)} response: {data}",
                 entity=None,
             )
             raise MCPToolError(
@@ -212,9 +212,9 @@ class MCPProcess:
         if "error" in data:
             self.logger.log(
                 level="ERROR",
-                event=f"mcp_client_{self.name}_non_obj_resp",
+                event=f"mcp_client_{self.name}_err_resp",
                 intent="mcp_rpc",
-                message=f"{self.name} returned non-object response: {data["error"]}",
+                message=f"{self.name} returned error: {data["error"]}",
                 entity=None,
             )
             raise MCPToolError(f"{self.name}: {data['error']}")
@@ -228,17 +228,16 @@ class MCPRegistry:
         self.procs: Dict[str, MCPProcess] = {}
 
         # --- Logger setup ---
-        level_str = orch_cfg["logging"]["level"].upper()
         cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
         cosmos_key = os.getenv("COSMOS_KEY", "")
         cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
-        level_str = orch_cfg["logging"]["level"].upper()
-        ignored_loggers = orch_cfg["logging"]["ignored_loggers"]
-
-        log_container = orch_cfg["logging"]["azure_container"]
+        level_str = orch_cfg.get("logging", {}).get("level").upper() or "INFO"
         logging_level = getattr(logging, level_str, logging.INFO)
+        ignored_loggers = orch_cfg.get("logging", {}).get("ignored_loggers") or []
+        log_container = orch_cfg.get("logging", {}).get("azure_container") or "logs"
+
         self.logger = LoggerMCP(
             storage=storage,
             container=log_container,
