@@ -17,6 +17,7 @@ from orchestrator.mcp_client import MCPRegistry, MCPToolError
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
 from orchestrator.session_store import SessionStore, build_store
+from orchestrator.enums import HitlDecision
 from apps.common.paths import ensure_apps_in_path, get_config_path, get_apps_dir
 
 
@@ -111,7 +112,7 @@ class GraphState:
     signals: Dict[str, Any] = field(default_factory=dict)
     meta: Dict[str, Any] = field(default_factory=dict)
     rendered: Optional[str] = None
-    hitl_decision: Optional[str] = None  # "approve" | "reject" | "rerun"
+    hitl_decision: Optional[HitlDecision] = None  # "approve" | "reject" | "rerun"
     hitl_patch: Optional[Union[str, Dict[str, Any]]] = None  # JSON string or dict
     insight_id: Optional[str] = None
 
@@ -477,6 +478,8 @@ class Orchestrator:
                     "ship it",
                     "ok good",
                     "alright good",
+                    "good",
+                    "ok",
                 ]
             ):
                 routed = {
@@ -487,11 +490,15 @@ class Orchestrator:
                         "time_window": {
                             "since_days": self.cfg["defaults"]["time_window_days"]
                         },
-                        "hitl": {"decision": "approve", "patch": "", "insight_id": ""},
+                        "hitl": {
+                            "decision": HitlDecision.APPROVE,
+                            "patch": "",
+                            "insight_id": "",
+                        },
                     },
                     "needs_clarification": False,
                 }
-            elif "reject" in text_l and "rerun" in text_l:
+            elif HitlDecision.REJECT in text_l and HitlDecision.RERUN in text_l:
                 routed = {
                     "intent": "hitl",
                     "slots": {
@@ -500,11 +507,15 @@ class Orchestrator:
                         "time_window": {
                             "since_days": self.cfg["defaults"]["time_window_days"]
                         },
-                        "hitl": {"decision": "rerun", "patch": "", "insight_id": ""},
+                        "hitl": {
+                            "decision": HitlDecision.RERUN,
+                            "patch": "",
+                            "insight_id": "",
+                        },
                     },
                     "needs_clarification": False,
                 }
-            elif "reject" in text_l:
+            elif HitlDecision.REJECT in text_l:
                 routed = {
                     "intent": "hitl",
                     "slots": {
@@ -513,7 +524,11 @@ class Orchestrator:
                         "time_window": {
                             "since_days": self.cfg["defaults"]["time_window_days"]
                         },
-                        "hitl": {"decision": "reject", "patch": "", "insight_id": ""},
+                        "hitl": {
+                            "decision": HitlDecision.REJECT,
+                            "patch": "",
+                            "insight_id": "",
+                        },
                     },
                     "needs_clarification": False,
                 }
@@ -634,12 +649,17 @@ class Orchestrator:
             return state
 
         # HITL -> fresh advisory run
-        hitl_rerun = state.intent == "hitl" and state.hitl_decision == "rerun"
+        hitl_rerun = (
+            state.intent == "hitl" and state.hitl_decision == HitlDecision.RERUN
+        )
         if hitl_rerun:
             print(
                 f"[DEBUG] HITL rerun requested; forcing advisory flow for entity={state.entity}"
             )
-            state.meta["was_hitl_rerun"] = True
+            if isinstance(state.meta.get("hitl_rerun_count"), int):
+                state.meta["hitl_rerun_count"] += 1
+            else:
+                state.meta["hitl_rerun_count"] = 1
             state.intent = "advisory_query"
 
         print(
@@ -1192,11 +1212,15 @@ class Orchestrator:
                         "time_window": {
                             "since_days": self.cfg["defaults"]["time_window_days"]
                         },
-                        "hitl": {"decision": "approve", "patch": "", "insight_id": ""},
+                        "hitl": {
+                            "decision": HitlDecision.APPROVE,
+                            "patch": "",
+                            "insight_id": "",
+                        },
                     },
                     "needs_clarification": False,
                 }
-            elif "reject" in text_l and "rerun" in text_l:
+            elif HitlDecision.REJECT in text_l and HitlDecision.RERUN in text_l:
                 routed = {
                     "intent": "hitl",
                     "slots": {
@@ -1205,11 +1229,15 @@ class Orchestrator:
                         "time_window": {
                             "since_days": self.cfg["defaults"]["time_window_days"]
                         },
-                        "hitl": {"decision": "rerun", "patch": "", "insight_id": ""},
+                        "hitl": {
+                            "decision": HitlDecision.RERUN,
+                            "patch": "",
+                            "insight_id": "",
+                        },
                     },
                     "needs_clarification": False,
                 }
-            elif "reject" in text_l:
+            elif HitlDecision.REJECT in text_l:
                 routed = {
                     "intent": "hitl",
                     "slots": {
@@ -1218,7 +1246,11 @@ class Orchestrator:
                         "time_window": {
                             "since_days": self.cfg["defaults"]["time_window_days"]
                         },
-                        "hitl": {"decision": "reject", "patch": "", "insight_id": ""},
+                        "hitl": {
+                            "decision": HitlDecision.REJECT,
+                            "patch": "",
+                            "insight_id": "",
+                        },
                     },
                     "needs_clarification": False,
                 }
