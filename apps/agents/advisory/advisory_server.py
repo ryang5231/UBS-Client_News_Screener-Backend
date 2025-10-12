@@ -11,7 +11,8 @@ import ssl
 import sys
 import traceback
 import time
-from typing import Dict, Any
+from typing import Any, Dict
+import uuid
 import yaml
 
 certifi.where()
@@ -37,6 +38,69 @@ class InvalidArticleFormatError(AdvisoryError):
     """Raised when article format is invalid"""
 
     pass
+
+
+def clean_model_json(raw_output: str) -> dict:
+    """
+    Clean and parse JSON output from LLM models.
+    Handles common formatting issues like markdown fences, trailing tokens, etc.
+
+    Args:
+        raw_output: Raw string output from the model
+
+    Returns:
+        Parsed JSON as a dictionary
+
+    Raises:
+        json.JSONDecodeError: If the cleaned string is still not valid JSON
+    """
+    s = raw_output.strip()
+
+    # Remove markdown code fences (```json, ```, etc.)
+    s = re.sub(r"^```(?:json)?\s*\n?", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\n?```\s*$", "", s)
+
+    # Remove trailing special tokens (common in various models)
+    # This pattern catches tokens like <|begin_of_sentence|>, <\uff5c...>, etc.
+    s = re.sub(r"<[^>]*>$", "", s)
+    s = re.sub(r"<\\[^>]*>$", "", s)
+
+    # Remove any leading/trailing whitespace again after cleaning
+    s = s.strip()
+
+    # Find the last closing brace - this helps handle cases where
+    # there's extra text after the JSON
+    last_brace = s.rfind("}")
+    if last_brace != -1 and last_brace < len(s) - 1:
+        # There's content after the last brace, truncate it
+        s = s[: last_brace + 1]
+
+    # Find the first opening brace - handles cases with text before JSON
+    first_brace = s.find("{")
+    if first_brace > 0:
+        s = s[first_brace:]
+
+    # Final cleanup of any remaining whitespace
+    s = s.strip()
+
+    # Attempt to parse
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError as e:
+        # If it still fails, try to identify the issue
+        # Look for common problems like trailing commas
+        s = re.sub(r",(\s*[}\]])", r"\1", s)  # Remove trailing commas
+
+        # Try parsing again
+        try:
+            return json.loads(s)
+        except json.JSONDecodeError:
+            # Re-raise the original error with the cleaned string for debugging
+            raise json.JSONDecodeError(
+                f"Failed to parse JSON even after cleaning. Original error: {str(e)}",
+                s,
+                e.pos,
+            )
 
 
 # -------------------------
@@ -87,15 +151,9 @@ class OpenRouterAdvisoryModel:
             data = resp.json()
             content = data["choices"][0]["message"]["content"].strip()
 
-            cleaned = content.strip()
-            if cleaned.startswith("```"):
-                # remove surrounding ```json ... ```
-                cleaned = re.sub(r"^```[a-zA-Z]*\n", "", cleaned)  # drop ```json
-                cleaned = re.sub(r"\n```$", "", cleaned)  # drop closing ```
-                cleaned = cleaned.strip()
-
             try:
-                result_json = json.loads(cleaned)
+                # result_json = json.loads(cleaned)
+                result_json = clean_model_json(content)
             except json.JSONDecodeError:
                 # logger.error(f"[Advi. MCP] Invalid JSON returned: {content}")
                 return {
@@ -120,12 +178,10 @@ class OpenRouterAdvisoryModel:
 
 
 def generate_advice(
-    # TODO: Resolve the mypy error here
     params: dict,
     openrouter_api_key: str,
 ) -> Dict:
     """Generate advice from news articles about a person."""
-    # First, sanitize params to handle ItemPaged objects
     results = None
     # logger.debug("[Advi. MCP] Processing articles...")
     expected_params = ["summary", "hnwi_info"]
@@ -171,6 +227,7 @@ def generate_advice(
 
     if summary_result["success"]:
         results = {
+            "id": hnwi_name + "-" + str(uuid.uuid4()),
             "hnwi_name": hnwi_name,
             "articles_considered": [a.get("id") for a in news_articles],
             "advice": summary_result,
@@ -185,7 +242,6 @@ def generate_advice(
         )
 
     # logger.debug("[Advi. MCP] Finished processing articles.")
-    # TODO: Write advice to db, only if the advice is based off different sources
     return results
 
 
