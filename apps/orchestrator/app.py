@@ -17,7 +17,7 @@ from orchestrator.mcp_client import MCPRegistry, MCPToolError
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
 from orchestrator.session_store import SessionStore, build_store
-from orchestrator.enums import HitlDecision
+from apps.common.enums import HitlDecision, Intent
 from apps.common.paths import ensure_apps_in_path, get_config_path, get_apps_dir
 
 
@@ -64,7 +64,7 @@ def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
         m = re.search(r"for ([A-Za-z0-9 .,'-]+)", user_text, re.IGNORECASE)
         symbol = m.group(1).strip().upper() if m else ""
         return {
-            "intent": "financial_lookup",
+            "intent": Intent.FINANCIAL_LOOKUP,
             "slots": {"symbol": symbol, "entity": "", "time_window": {"since_days": 7}},
             "needs_clarification": symbol == "",
         }
@@ -81,7 +81,7 @@ def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
             }
 
     return {
-        "intent": "smalltalk",
+        "intent": Intent.SMALL_TALK,
         "slots": {"entity": "", "time_window": {"since_days": 7}},
         "needs_clarification": False,
     }
@@ -126,7 +126,7 @@ def render_chat(result: dict) -> str:
     confidence = result.get("confidence", None)
     since_days = result.get("since_days", 7)
 
-    if intent == "financial_lookup":
+    if intent == Intent.FINANCIAL_LOOKUP:
         fin = result.get("fin_info", {}).get("data")
         # if no financials, use mock fallback
         if not fin:
@@ -158,7 +158,7 @@ def render_chat(result: dict) -> str:
         return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
 
     # --- Advisory view: focus on interests first, avoid repeating full summary
-    if intent == "advisory_query":
+    if intent == Intent.ADVISE:
         lines = []
         if signals and signals["hnwi_name"] and signals["hnwi_name"] == entity:
             lines = [
@@ -196,21 +196,6 @@ def render_chat(result: dict) -> str:
                 else:
                     lines.append("")  # newline
                     lines.append(f"{display_key}: {value}")
-
-                # print sources (only if non-empty)
-                # if sources:
-                #     lines.append(f"{display_source_key}:")
-                #     for src in sources:
-                #         if isinstance(src, list):
-                #             lines.append("  - " + " | ".join(src))
-                #         else:
-                #             lines.append("  - " + str(src))
-
-                # # Brief rationale from 1–2 bullets
-                # if bullets:
-                #     lines += ["", "_Why I think so (from recent coverage):_"]
-                #     for b in bullets[:2]:
-                #         lines.append(f"• {b}")
 
             # Compact sources (top 3)
             if citations:
@@ -342,7 +327,7 @@ class Orchestrator:
             level="INFO",
             event="news_retrieved",
             session_id=self._session_id or "default",
-            intent="news_lookup",
+            intent=Intent.NEWS_LOOKUP,
             entity=entity,
             meta={"result_preview": str(result)[:200]},
         )
@@ -369,7 +354,7 @@ class Orchestrator:
                 level="INFO",
                 event="financial_retrieved",
                 session_id=self._session_id or "default",
-                intent="financial_lookup",
+                intent=Intent.FINANCIAL_LOOKUP,
                 entity=symbol.upper(),
                 meta={"result_preview": str(result)[:200]},
             )
@@ -391,7 +376,7 @@ class Orchestrator:
                 level="ERROR",
                 event="financial_retrieval_mcp_tool_error",
                 session_id=self._session_id or "default",
-                intent="financial_lookup",
+                intent=Intent.FINANCIAL_LOOKUP,
                 message=f"MCPToolError for {symbol.upper()}: {str(e)}",
                 error=str(e),
             )
@@ -401,14 +386,14 @@ class Orchestrator:
                 level="ERROR",
                 event="financial_retrieval_generic_fail",
                 session_id=self._session_id or "default",
-                intent="financial_lookup",
+                intent=Intent.FINANCIAL_LOOKUP,
                 message=f"Error for {symbol.upper()}: {str(e)}",
                 error=str(e),
             )
             return {"error": str(e), "symbol": symbol.upper()}
 
     def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
-        method = self.cfg["tools"]["summarizer"]["summarize"]
+        method = self.cfg["tools"]["summarizer"][Intent.SUMMARIZE]
         return self.registry.call(
             "summarizer", method, {"docs": docs, "max_bullets": max_bullets}
         )
@@ -468,7 +453,7 @@ class Orchestrator:
 
         # --- Guardrail for short follow-ups when the prior turn was advisory
         text_l = state.text.strip().lower()
-        if routed.get("intent") in {"smalltalk"} and prev_intent == "advisory_query":
+        if routed.get("intent") in {Intent.SMALL_TALK} and prev_intent == Intent.ADVISE:
             if any(
                 k in text_l
                 for k in [
@@ -483,7 +468,7 @@ class Orchestrator:
                 ]
             ):
                 routed = {
-                    "intent": "hitl",
+                    "intent": Intent.HITL,
                     "slots": {
                         "entity": prev_entity or "",
                         "symbol": "",
@@ -493,14 +478,14 @@ class Orchestrator:
                         "hitl": {
                             "decision": HitlDecision.APPROVE,
                             "patch": "",
-                            "insight_id": "",
+                            "insight_id": state.insight_id,
                         },
                     },
                     "needs_clarification": False,
                 }
             elif HitlDecision.REJECT in text_l and HitlDecision.RERUN in text_l:
                 routed = {
-                    "intent": "hitl",
+                    "intent": Intent.HITL,
                     "slots": {
                         "entity": prev_entity or "",
                         "symbol": "",
@@ -510,14 +495,14 @@ class Orchestrator:
                         "hitl": {
                             "decision": HitlDecision.RERUN,
                             "patch": "",
-                            "insight_id": "",
+                            "insight_id": state.insight_id,
                         },
                     },
                     "needs_clarification": False,
                 }
             elif HitlDecision.REJECT in text_l:
                 routed = {
-                    "intent": "hitl",
+                    "intent": Intent.HITL,
                     "slots": {
                         "entity": prev_entity or "",
                         "symbol": "",
@@ -527,7 +512,7 @@ class Orchestrator:
                         "hitl": {
                             "decision": HitlDecision.REJECT,
                             "patch": "",
-                            "insight_id": "",
+                            "insight_id": state.insight_id,
                         },
                     },
                     "needs_clarification": False,
@@ -542,9 +527,9 @@ class Orchestrator:
             entity=routed.get("slots", {}).get("entity"),
             message=f"Routed intent: {routed}",
         )
-        print(f"[DEBUG] Routed intent: {routed}")  # DEBUG
+        # print(f"[DEBUG] Routed intent: {routed}")  # DEBUG
 
-        state.intent = routed.get("intent", "smalltalk")
+        state.intent = routed.get("intent", Intent.SMALL_TALK)
         slots = routed.get("slots", {}) or {}
 
         # HITL slots (if any)
@@ -553,15 +538,25 @@ class Orchestrator:
             state.hitl_decision = hitl.get("decision")
             state.hitl_patch = hitl.get("patch")
             state.insight_id = hitl.get("insight_id")
-        print(
-            f"[DEBUG] Routed HITL: decision={state.hitl_decision}, has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}"
+
+        self.logger.log(
+            level="INFO",
+            event="route_hitl_completed",
+            session_id=self._session_id or "default",
+            user_input=state.text,
+            intent=routed.get("intent"),
+            entity=routed.get("slots", {}).get("entity"),
+            message=f"Routed HITL: decision={state.hitl_decision}, has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}",
         )
+        # print(
+        #     f"[DEBUG] Routed HITL: decision={state.hitl_decision}, has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}"
+        # )
 
         # Entity
         state.entity = (slots.get("entity") or "").strip().lower()
 
         # Financial symbol (fallback: last token)
-        if state.intent == "financial_lookup":
+        if state.intent == Intent.FINANCIAL_LOOKUP:
             state.symbol = (
                 slots.get("symbol", "").strip() or state.text.split()[-1].upper()
             )
@@ -590,11 +585,11 @@ class Orchestrator:
 
         # Memory fallback for entity: only for entity-driven intents
         entity_intents = {
-            "news_lookup",
-            "advisory_query",
-            "summarize",
-            "financial_lookup",
-            "hitl",
+            Intent.NEWS_LOOKUP,
+            Intent.ADVISE,
+            Intent.SUMMARIZE,
+            Intent.FINANCIAL_LOOKUP,
+            Intent.HITL,
         }
         mem_entity = (self._session_mem or {}).get("entity")
 
@@ -621,7 +616,7 @@ class Orchestrator:
 
     def _n_clarify_entity(self, state: GraphState) -> GraphState:
         # Only clarify for the entity-based flows
-        if state.intent not in {"news_lookup", "advisory_query", "summarize"}:
+        if state.intent not in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE}:
             return state
 
         if not state.entity:
@@ -642,7 +637,7 @@ class Orchestrator:
         - For financial_lookup, call financial retriever and persist.
         - For news/advisory/summarize, try Cosmos first then retriever MCP.
         """
-        if state.intent == "smalltalk":
+        if state.intent == Intent.SMALL_TALK:
             print("[DEBUG] Retrieve: skipped (smalltalk)")
             return state
         if not state.intent or not (state.entity or state.symbol):
@@ -650,7 +645,7 @@ class Orchestrator:
 
         # HITL -> fresh advisory run
         hitl_rerun = (
-            state.intent == "hitl" and state.hitl_decision == HitlDecision.RERUN
+            state.intent == Intent.HITL and state.hitl_decision == HitlDecision.RERUN
         )
         if hitl_rerun:
             print(
@@ -660,14 +655,14 @@ class Orchestrator:
                 state.meta["hitl_rerun_count"] += 1
             else:
                 state.meta["hitl_rerun_count"] = 1
-            state.intent = "advisory_query"
+            state.intent = Intent.ADVISE
 
         print(
             f"[DEBUG] Retrieve: intent={state.intent}, entity={state.entity}, symbol={state.symbol}"
         )
 
         # --- Financial lookup flow ---
-        if state.intent == "financial_lookup":
+        if state.intent == Intent.FINANCIAL_LOOKUP:
             raw_response = self.retriever_financials(state.symbol)
 
             self.logger.log(
@@ -693,14 +688,21 @@ class Orchestrator:
             return state
 
         # --- News / Advisory / Summarize flow ---
-        if state.intent in {"news_lookup", "advisory_query", "summarize"}:
+        if state.intent in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE}:
             # 1) Try Cosmos DB first
             print("[DEBUG] Checking Cosmos DB for container: articles")
             recent_articles = self.storage.get_recent_articles(
                 person=state.entity, recent_days=state.since_days
             )
 
-            if recent_articles:
+            # is this a rerun? if it is, find reason and adjust
+
+            # sanity check: did the profile get deleted?
+            if (
+                recent_articles
+                and isinstance(state.entity, str)
+                and self.storage.get_hnwi_info(state.entity)
+            ):
                 state.docs = recent_articles
                 self.logger.log(
                     level="INFO",
@@ -755,7 +757,7 @@ class Orchestrator:
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
-        if state.intent not in {"news_lookup", "advisory_query", "summarize"}:
+        if state.intent not in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE}:
             print("[DEBUG] Summarize: skipped (intent not summarizable)")
             return state
         if not state.entity or not state.docs:
@@ -823,7 +825,7 @@ class Orchestrator:
                     level="DEBUG",
                     event="articles_saved",
                     session_id=self._session_id or "default",
-                    intent="summarize",
+                    intent=Intent.SUMMARIZE,
                     entity=state.entity,
                     meta={"saved_count": len(docs_to_summarize)},
                 )
@@ -833,7 +835,7 @@ class Orchestrator:
                     level="ERROR",
                     event="summarization_failed",
                     session_id=self._session_id or "default",
-                    intent="summarize",
+                    intent=Intent.SUMMARIZE,
                     error=str(e),
                 )
 
@@ -842,7 +844,7 @@ class Orchestrator:
             level="INFO",
             event="summarization_completed",
             session_id=self._session_id or "default",
-            intent="summarize",
+            intent=Intent.SUMMARIZE,
             entity=state.entity,
             meta={"summarized_count": len(docs_to_summarize)},
         )
@@ -850,7 +852,7 @@ class Orchestrator:
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
-        if state.intent != "advisory_query":
+        if state.intent != Intent.ADVISE:
             print(f"[DEBUG] Advisory: skipped (intent={state.intent})")
             return state
         if state.meta["needs_clarification"]:
@@ -872,21 +874,21 @@ class Orchestrator:
                 entity=state.entity,
             )
             state.signals = self.advisory_extract(summ_list, hnwi_info)
+            if self._session_mem is not None:
+                self._session_mem["last_insight_id"] = state.insight_id
+            state.insight_id = state.signals["id"]
+
             self.logger.log(
                 level="INFO",
                 event="advisory_extraction_success",
                 session_id=self._session_id or "default",
-                intent="advisory_query",
+                intent=Intent.ADVISE,
                 entity=state.entity,
-                meta={
-                    "signals_count": len(state.signals)
-                    if isinstance(state.signals, dict)
-                    else -1
-                },
+                meta={"id": state.signals["id"], "raw": state.signals},
             )
-            self.storage.save_to_container(
-                state.signals, "insights", check_duplicate=False
-            )
+            # self.storage.save_to_container(
+            #     state.signals, "insights", check_duplicate=False
+            # )
             print(
                 f"[DEBUG] Advisory: extracted signals type={type(state.signals).__name__}"
             )
@@ -902,7 +904,7 @@ class Orchestrator:
                 level="ERROR",
                 event="advisory_extraction_failed",
                 session_id=self._session_id or "default",
-                intent="advisory_query",
+                intent=Intent.ADVISE,
                 entity=state.entity,
                 error=str(e),
             )
@@ -913,7 +915,7 @@ class Orchestrator:
         print(f"[DEBUG] Render: intent={state.intent}, entity={state.entity}")
 
         # --- Smalltalk render path ---
-        if state.intent == "smalltalk":
+        if state.intent == Intent.SMALL_TALK:
             try:
                 smalltalk_system = (
                     prompt_template.get("smalltalk_sys_prompt")
@@ -967,7 +969,7 @@ class Orchestrator:
             citations = state.summary.get("citations", [])
 
         fin_info: Dict[str, Any] = {}
-        if state.intent == "financial_lookup":
+        if state.intent == Intent.FINANCIAL_LOOKUP:
             if (
                 isinstance(state.docs, list)
                 and state.docs
@@ -1191,8 +1193,9 @@ class Orchestrator:
 
         # Guardrail for short follow-ups (same logic as _n_route but without "admin")
         prev_intent = (self._session_mem or {}).get("last_intent")
+        last_insight_id = (self._session_mem or {}).get("last_insight_id", "")
         text_l = text.strip().lower()
-        if routed.get("intent") in {"smalltalk"} and prev_intent == "advisory_query":
+        if routed.get("intent") in {Intent.SMALL_TALK} and prev_intent == Intent.ADVISE:
             if any(
                 k in text_l
                 for k in [
@@ -1205,7 +1208,7 @@ class Orchestrator:
                 ]
             ):
                 routed = {
-                    "intent": "hitl",
+                    "intent": Intent.HITL,
                     "slots": {
                         "entity": (self._session_mem or {}).get("last_entity") or "",
                         "symbol": "",
@@ -1215,14 +1218,14 @@ class Orchestrator:
                         "hitl": {
                             "decision": HitlDecision.APPROVE,
                             "patch": "",
-                            "insight_id": "",
+                            "insight_id": last_insight_id,
                         },
                     },
                     "needs_clarification": False,
                 }
             elif HitlDecision.REJECT in text_l and HitlDecision.RERUN in text_l:
                 routed = {
-                    "intent": "hitl",
+                    "intent": Intent.HITL,
                     "slots": {
                         "entity": (self._session_mem or {}).get("last_entity") or "",
                         "symbol": "",
@@ -1232,14 +1235,14 @@ class Orchestrator:
                         "hitl": {
                             "decision": HitlDecision.RERUN,
                             "patch": "",
-                            "insight_id": "",
+                            "insight_id": last_insight_id,
                         },
                     },
                     "needs_clarification": False,
                 }
             elif HitlDecision.REJECT in text_l:
                 routed = {
-                    "intent": "hitl",
+                    "intent": Intent.HITL,
                     "slots": {
                         "entity": (self._session_mem or {}).get("last_entity") or "",
                         "symbol": "",
@@ -1249,7 +1252,7 @@ class Orchestrator:
                         "hitl": {
                             "decision": HitlDecision.REJECT,
                             "patch": "",
-                            "insight_id": "",
+                            "insight_id": last_insight_id,
                         },
                     },
                     "needs_clarification": False,
