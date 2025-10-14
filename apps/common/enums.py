@@ -14,9 +14,21 @@ class Intent(str, Enum):
     NEWS_LOOKUP = "news_lookup"
     SUMMARIZE = "summarize"
     HITL = "hitl"
+    NIL = ""
 
 
 class HitlRerunReason(str, Enum):
+    GENERIC = "generic"
     DIFF_SOURCE = "change_source"
     TIMEFRAME = "change_timeframe"
     SHIFT_FOCUS = "shift_focus"
+    NIL = ""
+
+
+class CosmosContainer(str, Enum):
+    LOGS = "logs"
+    INSIGHTS = "insights"
+    RAW = "raw"
+    SUMMARIES = "summaries"
+    HNWI = "hnwi"
+    MISC = "misc"
