@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from typing import Any, Dict
 
 import httpx
@@ -31,6 +32,40 @@ class OpenRouterLLM:
             raise LLMError("OPENROUTER_API_KEY missing in .env")
         self.url = f"{self.base}/chat/completions"
 
+    @staticmethod
+    def _try_repair_json(raw: str) -> str:
+        """Try to fix common malformed JSON from LLMs."""
+        raw = raw.strip().replace("<｜begin▁of▁sentence｜>", "").strip()
+
+        # Close unbalanced braces
+        open_braces = raw.count("{")
+        close_braces = raw.count("}")
+        if open_braces > close_braces:
+            raw += "}" * (open_braces - close_braces)
+
+        # Move needs_clarification out of slots if misplaced
+        raw = re.sub(
+            r'("hitl":\s*\{[^}]*\}),\s*"needs_clarification"',
+            r'\1}, "needs_clarification"',
+            raw,
+        )
+
+        # Remove extra trailing braces
+        raw = re.sub(r"(\}\s*)+$", "}", raw)
+
+        return raw
+
+    @staticmethod
+    def _safe_json_loads(s: str) -> Dict[str, Any]:
+        try:
+            return json.loads(s)
+        except json.JSONDecodeError as e:
+            repaired = OpenRouterLLM._try_repair_json(s)
+            try:
+                return json.loads(repaired)
+            except json.JSONDecodeError:
+                raise LLMError(f"Failed to parse JSON after repair: {e}\nraw={s}")
+
     def chat_json(self, system: str, user: str) -> Dict[str, Any]:
         payload = {
             "model": self.model,
@@ -42,16 +77,17 @@ class OpenRouterLLM:
             ],
             "response_format": {"type": "json_object"},
         }
+
         with httpx.Client(timeout=self.timeout) as client:
             r = client.post(self.url, headers=self.headers, json=payload)
+
         if r.status_code >= 400:
             raise LLMError(f"OpenRouter error {r.status_code}: {r.text}")
+
         data = r.json()
-        try:
-            text = data["choices"][0]["message"]["content"]
-            return json.loads(text)
-        except Exception as e:
-            raise LLMError(f"Failed to parse JSON: {e}; raw={data}")
+        message = data["choices"][0]["message"]
+        raw = message.get("content") or message.get("reasoning") or ""
+        return self._safe_json_loads(raw)
 
 
 def build_llm(cfg: Dict[str, Any]) -> OpenRouterLLM:
