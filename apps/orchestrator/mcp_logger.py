@@ -63,6 +63,7 @@ class LoggerMCP:
         error: Optional[str] = None,
         meta: Optional[Dict[str, Any]] = None,
         message: Optional[str] = None,
+        no_save: bool = False,
         **extra_fields,
     ):
         """
@@ -82,6 +83,7 @@ class LoggerMCP:
             "meta": meta or {},
             "message": message,
             "container": self.container,
+            "no_save": no_save,
             **extra_fields,
         }
 
@@ -104,7 +106,9 @@ class LoggerMCP:
         )
 
         # Enqueue (container is inside log_item)
-        LoggerMCP._queue.put(log_item)
+        # don't enqueue logs
+        if not no_save:
+            LoggerMCP._queue.put(log_item)
 
     @classmethod
     def _worker(cls):
@@ -122,7 +126,12 @@ class LoggerMCP:
                     # Group logs by container
                     by_container: Dict[str, list] = {}
                     for log in batch:
-                        by_container.setdefault(log["container"], []).append(log)
+                        if not log.get("no_save", False):
+                            # Remove the no_save flag before saving
+                            clean_log = {k: v for k, v in log.items() if k != "no_save"}
+                            by_container.setdefault(log["container"], []).append(
+                                clean_log
+                            )
 
                     for container, logs in by_container.items():
                         cls._storage.save_to_container(

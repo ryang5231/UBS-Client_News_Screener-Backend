@@ -11,6 +11,7 @@ def load_yaml(path: str | Path) -> dict:
 
 
 mcp_cfg = load_yaml(get_config_path("mcp_servers.yaml"))
+mcp_log_cfg = load_yaml(get_config_path("mcp_logging.yaml"))
 orch_cfg = load_yaml(get_config_path("orchestrator.yaml"))
 routes_cfg = load_yaml(get_config_path("routes.yaml"))
 llm_cfg = load_yaml(get_config_path("llm.yaml"))

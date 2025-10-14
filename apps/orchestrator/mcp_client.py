@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 load_dotenv()
 ensure_apps_in_path()
 
-from apps.common.yaml_config import orch_cfg  # noqa: E402
+from apps.common.yaml_config import mcp_log_cfg  # noqa: E402
 
 
 class MCPToolError(Exception):
@@ -44,10 +44,12 @@ class MCPProcess:
         cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
-        level_str = orch_cfg.get("logging", {}).get("level").upper() or "INFO"
+        log_cfg = mcp_log_cfg.get("mcp_client", {})
+
+        level_str = log_cfg.get("level").upper() or "INFO"
         logging_level = getattr(logging, level_str, logging.INFO)
-        ignored_loggers = orch_cfg.get("logging", {}).get("ignored_loggers") or []
-        log_container = orch_cfg.get("logging", {}).get("azure_container") or "logs"
+        ignored_loggers = log_cfg.get("ignored_loggers") or []
+        log_container = log_cfg.get("azure_container") or "logs"
 
         self.logger = LoggerMCP(
             storage=storage,
@@ -64,8 +66,8 @@ class MCPProcess:
         self.logger.log(
             level="DEBUG",
             event="startup",
-            intent="mcp_startup",
             message=f"Launching MCP process '{self.name}' with: {self.cmd} CWD={self.cwd}",
+            intent="mcp_startup",
             entity=None,
         )
 
@@ -233,10 +235,12 @@ class MCPRegistry:
         cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
-        level_str = orch_cfg.get("logging", {}).get("level").upper() or "INFO"
+        log_cfg = mcp_log_cfg.get("mcp_client", {})
+
+        level_str = log_cfg.get("level").upper() or "INFO"
         logging_level = getattr(logging, level_str, logging.INFO)
-        ignored_loggers = orch_cfg.get("logging", {}).get("ignored_loggers") or []
-        log_container = orch_cfg.get("logging", {}).get("azure_container") or "logs"
+        ignored_loggers = log_cfg.get("ignored_loggers") or []
+        log_container = log_cfg.get("azure_container") or "logs"
 
         self.logger = LoggerMCP(
             storage=storage,
