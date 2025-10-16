@@ -168,7 +168,7 @@ class StorageMCP:
                     level="DEBUG",
                     event="[cosmos_duplicate_found]",
                     intent="[cosmos_is_duplicate]",
-                    message=f'Duplicate id {item["id"]} found in {container_name}',
+                    message=f"Duplicate id {item['id']} found in {container_name}",
                 )
                 return True
         except exceptions.CosmosResourceNotFoundError:
@@ -176,7 +176,7 @@ class StorageMCP:
                 level="DEBUG",
                 event="[cosmos_duplicate_not_found]",
                 intent="[cosmos_is_duplicate]",
-                message=f'Item id {item["id"]} not found in {container_name}',
+                message=f"Item id {item['id']} not found in {container_name}",
             )
             return False
         except exceptions.CosmosHttpResponseError as e:

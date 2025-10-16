@@ -216,7 +216,7 @@ class MCPProcess:
                 level="ERROR",
                 event=f"mcp_client_{self.name}_err_resp",
                 intent="mcp_rpc",
-                message=f"{self.name} returned error: {data["error"]}",
+                message=f"{self.name} returned error: {data['error']}",
                 entity=None,
             )
             raise MCPToolError(f"{self.name}: {data['error']}")

@@ -482,7 +482,7 @@ class Orchestrator:
                 self.logger.log(
                     level="DEBUG",
                     event="route_prelim_done",
-                    message=f"Routed intent: {routed}, prev_intent={prev_intent==Intent.ADVISE}, {intent_str == Intent.HITL.value}",
+                    message=f"Routed intent: {routed}, prev_intent={prev_intent == Intent.ADVISE}, {intent_str == Intent.HITL.value}",
                     session_id=self._session_id or "default",
                     user_input=state.text,
                     intent=routed.get("intent"),
