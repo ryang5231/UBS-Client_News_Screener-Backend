@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import logging
 import requests
 import yaml
+import re
 
 # Import our path utilities
 from common.paths import get_config_path
@@ -21,6 +22,54 @@ with open(get_config_path("orchestrator.yaml")) as f:
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 OPENROUTER_MODEL = cfg["tools"]["summarizer"]["model"]
+
+# -------------------------
+# Utility Functions
+# -------------------------
+
+
+def extract_json_from_text(text: str) -> str | None:
+    """
+    Try to extract the first valid JSON object from a messy model response.
+    Supports outputs that include markdown fences, extra commentary, or escaped JSON.
+    """
+    if not text or not isinstance(text, str):
+        return None
+
+    cleaned = text.strip().strip("`").strip()
+    cleaned = re.sub(r"^json", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^```json|```$", "", cleaned, flags=re.MULTILINE).strip()
+
+    # Unescape if doubly escaped
+    if '\\"' in cleaned and cleaned.count("{") <= 1:
+        try:
+            cleaned = json.loads(f'"{cleaned}"')
+        except Exception:
+            pass
+
+    # Try direct parse first
+    try:
+        json.loads(cleaned)
+        return cleaned
+    except Exception:
+        pass
+
+    # Fallback: extract first {...} block using regex
+    match = re.search(r"\{[\s\S]*\}", cleaned)
+    if match:
+        candidate = match.group(0)
+        try:
+            json.loads(candidate)
+            return candidate
+        except Exception:
+            candidate = re.sub(r",\s*}", "}", candidate)
+            candidate = candidate.replace("“", '"').replace("”", '"')
+            try:
+                json.loads(candidate)
+                return candidate
+            except Exception:
+                return None
+    return None
 
 
 def summarize_article(article_text: str, title: str) -> dict:
@@ -73,20 +122,38 @@ def clean_summary_text(summary_obj):
     Ensures summary_text is plain text. If it starts with ```json, parse it.
     """
     text = summary_obj.get("summary_text", "")
-    if text.startswith("```json"):
-        logger.debug("[Summ. MCP] JSON wrapper detected.")
+    json_text = extract_json_from_text(text)
+    if json_text:
         try:
-            logger.debug("[Summ. MCP] Cleaning summary text...")
-            # remove the ```json wrapper
-            json_str = text.strip("```json\n").strip("```")
-            parsed = json.loads(json_str)
-            return parsed.get("summary_text", text)
-        except Exception as e:
-            logger.debug(
-                "[Summ. MCP] Error cleaning summary text: %s", e, exc_info=True
-            )
-            return text
+            parsed = json.loads(json_text)
+            if isinstance(parsed, dict):
+                return parsed.get("summary_text", text)
+            elif isinstance(parsed, str):
+                return parsed
+        except Exception:
+            pass
     return text
+
+
+def is_valid_summary(summary_obj) -> bool:
+    """
+    Checks if the summary object contains valid, non-garbage content.
+    Returns False if it contains corrupted or placeholder data.
+    """
+    try:
+        json.dumps(summary_obj)  # Ensure serializable
+    except Exception:
+        return False
+
+    text = str(summary_obj.get("summary_text", "")).lower()
+    if not text.strip():
+        return False
+
+    # Detect garbage or corrupted outputs (common from failed models)
+    if re.search(r"000000+|<｜begin|<\|begin|<s>|<\/s>|█", text):
+        return False
+
+    return True
 
 
 def summarize(params):
@@ -96,13 +163,13 @@ def summarize(params):
     new_docs = []
 
     alr_summarized_count = 0
+    skipped_count = 0
 
     for d in docs:
         # ✅ Skip if summary already exists
         if "summary" in d and d["summary"].get("summary_text"):
-            # Already summarized, just pass through unchanged
             logger.debug(
-                "[Summ. MCP] Existing summary found for %s. Continuing...",
+                "[Summ. MCP] Existing summary found for %s",
                 d.get("title", "(untitled)"),
             )
             alr_summarized_count += 1
@@ -113,9 +180,7 @@ def summarize(params):
         content = d.get("content") or ""
 
         try:
-            summary_obj = summarize_article(
-                content, title
-            )  # directly use the returned dict
+            summary_obj = summarize_article(content, title)
         except Exception as e:
             logger.debug(
                 "[Summ. MCP] Failed to generate summary for %s: %s",
@@ -133,15 +198,24 @@ def summarize(params):
             }
 
         summary_obj["summary_text"] = clean_summary_text(summary_obj)
+
+        # Omit invalid summaries
+        if not is_valid_summary(summary_obj):
+            skipped_count += 1
+            logger.warning("[Summ. MCP] Skipping invalid summary for %s", title)
+            continue
+
         new_article = d.copy()
         new_article["summary"] = summary_obj
         new_docs.append(new_article)
 
-    logger.debug(
-        "[Summ. MCP] Summarized %d articles, with %d having existing summaries.",
+    logger.info(
+        "[Summ. MCP] Summarized %d articles (%d existing, %d skipped invalid)",
         len(new_docs),
         alr_summarized_count,
+        skipped_count,
     )
+
     return {"result": new_docs}
 
 
