@@ -138,7 +138,7 @@ class LoggerMCP:
                             logs, container, check_duplicate=False
                         )
                 except Exception as e:
-                    logging.error(f"Failed to save logs batch: {e}")
+                    print(f"Failed to save logs batch: {e}")
                 batch.clear()
                 last_flush = time.time()
 

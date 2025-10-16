@@ -7,13 +7,13 @@ from orchestrator.mcp_logger import LoggerMCP
 
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
-from apps.common.paths import ensure_apps_in_path
+from common.paths import ensure_apps_in_path
 from dotenv import load_dotenv
 
 load_dotenv()
 ensure_apps_in_path()
 
-from apps.common.yaml_config import mcp_log_cfg  # noqa: E402
+from common.yaml_config import mcp_log_cfg  # noqa: E402
 
 CONTAINER_CONFIG = {
     "articles": {
@@ -166,17 +166,17 @@ class StorageMCP:
             if existing_item:
                 self.logger.log(
                     level="DEBUG",
-                    event="[cosmos_duplicate_item_found]",
+                    event="[cosmos_duplicate_found]",
                     intent="[cosmos_is_duplicate]",
-                    message=f"Duplicate id {item["id"]} found in {container_name}",
+                    message=f'Duplicate id {item["id"]} found in {container_name}',
                 )
                 return True
         except exceptions.CosmosResourceNotFoundError:
             self.logger.log(
                 level="DEBUG",
-                event="[cosmos_duplicate_item_not_found]",
+                event="[cosmos_duplicate_not_found]",
                 intent="[cosmos_is_duplicate]",
-                message=f"Item id {item["id"]} not found in {container_name}",
+                message=f'Item id {item["id"]} not found in {container_name}',
             )
             return False
         except exceptions.CosmosHttpResponseError as e:
