@@ -96,7 +96,7 @@ def run_ingestion(
         elif source == "profile":
             profile = wiki_profile.get_profile(person)
             if profile:
-                profiles.append({"person": person, **profile})
+                profiles.append({"person": person.lower(), **profile})
                 # if out_json:
                 #     write_json(out_json, [profile])
                 # if profile_json:
@@ -109,7 +109,7 @@ def run_ingestion(
 
             profile = wiki_profile.get_profile(person)
             if profile:
-                profiles.append({"person": person, **profile})
+                profiles.append({"person": person.lower(), **profile})
                 # if profile_json:
                 #     write_json(profile_json, [profile])
         else:

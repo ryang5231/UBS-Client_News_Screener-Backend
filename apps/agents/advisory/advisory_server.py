@@ -1,9 +1,8 @@
-import certifi
 from common.paths import get_config_path
-from datetime import datetime, timezone
 from dotenv import load_dotenv
+import certifi
+from datetime import datetime, timezone
 import json
-import logging
 import os
 import re
 import requests
@@ -11,13 +10,13 @@ import ssl
 import sys
 import traceback
 import time
-from typing import Dict, Any
+from typing import Any, Dict
+import uuid
 import yaml
 
 certifi.where()
 ssl_context = ssl.create_default_context(cafile=certifi.where())
 
-# Load environment variables
 load_dotenv()
 
 
@@ -39,6 +38,99 @@ class InvalidArticleFormatError(AdvisoryError):
     pass
 
 
+def sanitize_summaries(summaries):
+    """
+    Remove summaries that are invalid JSON or contain corrupted text.
+    """
+    clean = []
+    for s in summaries:
+        try:
+            # Ensure JSON-serializable
+            json.dumps(s)
+
+            # Optional: detect obviously broken DeepSeek-style garbage
+            summary_text = json.dumps(s).lower()
+            if re.search(r"000000+|<｜begin|<\|begin", summary_text):
+                continue
+
+            clean.append(s)
+        except Exception:
+            # Skip invalid or unserializable summaries
+            continue
+    return clean
+
+
+def clean_model_json(raw_output: str) -> dict:
+    """
+    Clean and parse JSON output from LLM models.
+    Handles common formatting issues like markdown fences, trailing tokens, etc.
+
+    Args:
+        raw_output: Raw string output from the model
+
+    Returns:
+        Parsed JSON as a dictionary
+
+    Raises:
+        json.JSONDecodeError: If the cleaned string is still not valid JSON
+    """
+    s = raw_output.strip()
+
+    # Remove markdown code fences (```json, ```, etc.)
+    s = re.sub(r"^```(?:json)?\s*\n?", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\n?```\s*$", "", s)
+
+    # Remove trailing special tokens - EXPANDED PATTERNS
+    # Handles <|token|>, <\uff5c...>, and other variations
+    s = re.sub(r"<[^>]*>$", "", s)
+    s = re.sub(r"<\\[^>]*>$", "", s)
+    s = re.sub(r"<\\uff5c[^>]*>$", "", s)  # Unicode variant
+    s = re.sub(r"<\|[^|]*\|>$", "", s)  # Pipe-delimited tokens
+
+    # Remove common trailing tokens that appear after JSON
+    s = re.sub(r"<\\uff5cbegin\\u2581of\\u2581sentence\\uff5c>$", "", s)
+    s = re.sub(r"<\|begin_of_sentence\|>$", "", s)
+    s = re.sub(r"<\|end_of_text\|>$", "", s)
+    s = re.sub(r"<\|endoftext\|>$", "", s)
+
+    # Remove any leading/trailing whitespace again after cleaning
+    s = s.strip()
+
+    # Find the last closing brace - this helps handle cases where
+    # there's extra text after the JSON
+    last_brace = s.rfind("}")
+    if last_brace != -1 and last_brace < len(s) - 1:
+        # There's content after the last brace, truncate it
+        s = s[: last_brace + 1]
+
+    # Find the first opening brace - handles cases with text before JSON
+    first_brace = s.find("{")
+    if first_brace > 0:
+        s = s[first_brace:]
+
+    # Final cleanup of any remaining whitespace
+    s = s.strip()
+
+    # Attempt to parse
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError as e:
+        # If it still fails, try to identify the issue
+        # Look for common problems like trailing commas
+        s = re.sub(r",(\s*[}\]])", r"\1", s)  # Remove trailing commas
+
+        # Try parsing again
+        try:
+            return json.loads(s)
+        except json.JSONDecodeError:
+            # Re-raise the original error with the cleaned string for debugging
+            raise json.JSONDecodeError(
+                f"Failed to parse JSON even after cleaning. Original error: {str(e)}",
+                s,
+                e.pos,
+            )
+
+
 # -------------------------
 # OpenRouter advisor
 # -------------------------
@@ -51,14 +143,18 @@ class OpenRouterAdvisoryModel:
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
-        self.logger = logging.getLogger("LoggerMCP")
 
-    def extract_sentiments(self, articles: str, person: str, hnwi_info: dict) -> Dict:
+    def extract_sentiments(
+        self, articles: str, person: str, hnwi_info: dict, hitl_instructions: str
+    ) -> Dict:
         with open(get_config_path("prompts.yaml")) as f:
             prompts = yaml.safe_load(f)
             prompt_template = prompts["advisory_sys_prompt"]
             prompt = prompt_template.format(
-                person=person, text=articles, hnwi_info=hnwi_info
+                person=person,
+                text=articles,
+                hnwi_info=hnwi_info,
+                hitl_instructions=hitl_instructions,
             )
 
         payload = {
@@ -87,22 +183,17 @@ class OpenRouterAdvisoryModel:
             data = resp.json()
             content = data["choices"][0]["message"]["content"].strip()
 
-            cleaned = content.strip()
-            if cleaned.startswith("```"):
-                # remove surrounding ```json ... ```
-                cleaned = re.sub(r"^```[a-zA-Z]*\n", "", cleaned)  # drop ```json
-                cleaned = re.sub(r"\n```$", "", cleaned)  # drop closing ```
-                cleaned = cleaned.strip()
-
             try:
-                result_json = json.loads(cleaned)
+                result_json = clean_model_json(content)
             except json.JSONDecodeError:
                 # logger.error(f"[Advi. MCP] Invalid JSON returned: {content}")
                 return {
                     "model_type": self.model,
                     "success": False,
                     "error": "Invalid JSON from model",
-                    "raw_output": content,
+                    "raw_output": resp,
+                    "data": data,
+                    "content": content,
                 }
 
             return {
@@ -112,20 +203,16 @@ class OpenRouterAdvisoryModel:
             }
 
         except requests.Timeout:
-            # logger.error("[Advi. MCP] OpenRouter API request timed out")
             return {"model_type": self.model, "success": False, "error": "Timeout"}
         except Exception as e:
-            # logger.error("[Advi. MCP] OpenRouter summarization failed: %s", e, exc_info=True)
             return {"model_type": self.model, "success": False, "error": str(e)}
 
 
 def generate_advice(
-    # TODO: Resolve the mypy error here
     params: dict,
     openrouter_api_key: str,
 ) -> Dict:
     """Generate advice from news articles about a person."""
-    # First, sanitize params to handle ItemPaged objects
     results = None
     # logger.debug("[Advi. MCP] Processing articles...")
     expected_params = ["summary", "hnwi_info"]
@@ -137,42 +224,44 @@ def generate_advice(
                 "Expected format: {'summary': [...], 'hnwi_info': [...]}"
             )
 
-    news_articles = params.get("summary")
+    raw_articles = params.get("summary")
+    cleaned_articles = sanitize_summaries(raw_articles)
+    if not cleaned_articles:
+        raise AdvisoryError("No valid summaries available for advisory generation")
 
-    # Tell mypy that news_articles is a list of dicts
-    if not isinstance(news_articles, list):
+    # Tell mypy that cleaned_articles is a list of dicts
+    if not isinstance(cleaned_articles, list):
         raise InvalidArticleFormatError(
-            f"Expected 'summary' to be a list, got {type(news_articles).__name__}"
+            f"Expected 'summary' to be a list, got {type(cleaned_articles).__name__}"
         )
 
     hnwi_name = (
-        news_articles[0].get("person", "Unknown") if news_articles else "Unknown"
+        cleaned_articles[0].get("person", "Unknown") if cleaned_articles else "Unknown"
     )
+
+    hitl_instructions = params.get("hitl_rerun_details", "")
 
     combined_text = "\n\n".join(
         [
-            f"Title: {a.get('title', 'Untitled')}\nContent: {a.get('content')}"
-            if a.get("content")
-            else f"Title: {a.get('title', 'Untitled')}\n\
-                    Summary: {a.get('summary', {}).get('summary_text')}"
-            for a in news_articles
-            if a.get("content")
-            or (a.get("summary") and a.get("summary", {}).get("summary_text"))
+            f"Title: {a.get('title', 'Untitled')}\n"
+            f"Content: {a.get('summary', {}).get('summary_text') or a.get('content', '')}"
+            for a in cleaned_articles
+            if a.get("summary", {}).get("summary_text") or a.get("content")
         ]
     )
-
-    # logger.debug("[Advi. MCP] Using %d articles on %s for advice...",
-    # len(news_articles), hnwi_name)
 
     hnwi_info: Dict[str, Any] = params.get("hnwi_info") or {}
 
     model = OpenRouterAdvisoryModel(openrouter_api_key)
-    summary_result = model.extract_sentiments(combined_text, hnwi_name, hnwi_info)
+    summary_result = model.extract_sentiments(
+        combined_text, hnwi_name, hnwi_info, hitl_instructions
+    )
 
     if summary_result["success"]:
         results = {
+            "id": hnwi_name + "-" + str(uuid.uuid4()),
             "hnwi_name": hnwi_name,
-            "articles_considered": [a.get("id") for a in news_articles],
+            "articles_considered": [a.get("id") for a in cleaned_articles],
             "advice": summary_result,
             "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
         }
@@ -181,11 +270,9 @@ def generate_advice(
         # " %s: %s",
         # hnwi_name, summary_result.get('error'))
         raise AdvisoryError(
-            f"Failed to generate advice for {hnwi_name}: {summary_result.get('error')}"
+            f"Failed to generate advice for {hnwi_name}: {summary_result}"
         )
 
-    # logger.debug("[Advi. MCP] Finished processing articles.")
-    # TODO: Write advice to db, only if the advice is based off different sources
     return results
 
 

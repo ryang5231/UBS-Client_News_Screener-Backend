@@ -2,9 +2,18 @@ import hashlib
 import re
 import sys
 from typing import Any
+import logging
+from orchestrator.mcp_logger import LoggerMCP
 
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
+from common.paths import ensure_apps_in_path
+from dotenv import load_dotenv
+
+load_dotenv()
+ensure_apps_in_path()
+
+from common.yaml_config import mcp_log_cfg  # noqa: E402
 
 CONTAINER_CONFIG = {
     "articles": {
@@ -33,6 +42,23 @@ class StorageMCP:
         """Initialize Cosmos DB client and database reference."""
         self.cosmos_client = CosmosClient(cosmos_url, cosmos_key)
         self.db = self.cosmos_client.get_database_client(db_name)
+
+        log_cfg = mcp_log_cfg.get("mcp_storage", {})
+
+        level_str = log_cfg.get("level").upper() or "INFO"
+        logging_level = getattr(logging, level_str, logging.INFO)
+        ignored_loggers = log_cfg.get("ignored_loggers") or []
+        log_container = log_cfg.get("azure_container") or "logs"
+
+        self.logger = LoggerMCP(
+            storage=None,
+            container=log_container,
+            level=logging_level,
+            ignored_loggers=ignored_loggers,
+        )
+        # Set storage after logger is created
+        self.logger._storage = self
+        self._is_saving = False
 
     def generate_id(self, value: str) -> str:
         """
@@ -92,15 +118,35 @@ class StorageMCP:
             stored_item = container.read_item(
                 clean_item["id"], partition_key=partition_key_value
             )
-            print(
-                f"[DEBUG] Found item in Cosmos DB: {stored_item.get('title', stored_item.get('id', 'unknown'))}"
+            # print(
+            #     f"[DEBUG] Found item in Cosmos DB: {stored_item.get('title', stored_item.get('id', 'unknown'))}"
+            # )
+            self.logger.log(
+                level="DEBUG",
+                event="existing_item_found",
+                intent="[cosmos_get_existing_or_none]",
+                message=f"Found item in Cosmos DB: {stored_item.get('title', stored_item.get('id', 'unknown'))}",
             )
             return stored_item
         except exceptions.CosmosResourceNotFoundError:
-            print(f"[DEBUG] Item not found in Cosmos DB for ID: {clean_item['id']}")
+            # print(f"[DEBUG] Item not found in Cosmos DB for ID: {clean_item['id']}")
+            self.logger.log(
+                level="INFO",
+                event="[cosmos_existing_item_not_found]",
+                intent="[cosmos_get_existing_or_none]",
+                message=f"Item not found in Cosmos DB for ID: {clean_item['id']}",
+            )
             return None
         except exceptions.CosmosHttpResponseError as e:
-            print(f"[cosmos] Error reading item: {e}", file=sys.stderr)
+            # print(f"[cosmos] Error reading item: {e}", file=sys.stderr)
+            self.logger.log(
+                level="ERROR",
+                event="[cosmos_cannot_read_item]",
+                intent="[cosmos_get_existing_or_none]",
+                message=f"Error reading item: {e}",
+                error=str(e),
+                exc_info=True,
+            )
             return None
 
     def _is_duplicate(self, container, item: dict, container_name: str) -> bool:
@@ -118,11 +164,30 @@ class StorageMCP:
                 item["id"], partition_key=partition_key_value
             )
             if existing_item:
+                self.logger.log(
+                    level="DEBUG",
+                    event="[cosmos_duplicate_found]",
+                    intent="[cosmos_is_duplicate]",
+                    message=f"Duplicate id {item['id']} found in {container_name}",
+                )
                 return True
         except exceptions.CosmosResourceNotFoundError:
+            self.logger.log(
+                level="DEBUG",
+                event="[cosmos_duplicate_not_found]",
+                intent="[cosmos_is_duplicate]",
+                message=f"Item id {item['id']} not found in {container_name}",
+            )
             return False
         except exceptions.CosmosHttpResponseError as e:
-            print(f"[cosmos] Error checking duplicate: {e}", file=sys.stderr)
+            self.logger.log(
+                level="ERROR",
+                event="[cosmos_error_checking_duplicate]",
+                intent="[cosmos_is_duplicate]",
+                error=str(e),
+                exc_info=True,
+            )
+            # print(f"[cosmos] Error checking duplicate: {e}", file=sys.stderr)
         return False
 
     def save_to_container(
@@ -133,7 +198,14 @@ class StorageMCP:
         Skips duplicates based on 'id' if check_duplicate is True.
         """
         if not data:
-            print(f"[cosmos] No data to save to {container_name}", file=sys.stderr)
+            self.logger.log(
+                level="DEBUG",
+                event="[cosmos_no_data_to_save]",
+                intent="[cosmos_save_to_container]",
+                message=f"No data to save to {container_name}",
+                no_save=True,
+            )
+            # print(f"[cosmos] No data to save to {container_name}", file=sys.stderr)
             return
 
         container = self.db.get_container_client(container_name)
@@ -147,9 +219,16 @@ class StorageMCP:
             if check_duplicate and self._is_duplicate(
                 container, clean_item, container_name
             ):
-                print(
-                    f"[cosmos] Skipping duplicate item with id: {clean_item['id']}",
-                    file=sys.stderr,
+                # print(
+                #     f"[cosmos] Skipping duplicate item with id: {clean_item['id']}",
+                #     file=sys.stderr,
+                # )
+                self.logger.log(
+                    level="DEBUG",
+                    event="[cosmos_duplicate_skipped]",
+                    intent="[cosmos_save_to_container]",
+                    message=f"Skipping duplicate item with id: {clean_item['id']}",
+                    no_save=True,
                 )
                 continue
 
@@ -157,9 +236,24 @@ class StorageMCP:
                 container.upsert_item(clean_item)
                 saved += 1
             except exceptions.CosmosHttpResponseError as e:
-                print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
+                self.logger.log(
+                    level="WARNING",
+                    event=f"[cosmos_failed_save_to_{container_name}]",
+                    intent="[cosmos_save_to_container]",
+                    error=str(e),
+                    exc_info=True,
+                    no_save=True,
+                )
+                # print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
 
-        print(f"[cosmos] Saved {saved} items to {container_name}", file=sys.stderr)
+        # print(f"[cosmos] Saved {saved} items to {container_name}", file=sys.stderr)
+        self.logger.log(
+            level="DEBUG",
+            event=f"[cosmos_success_save_to_{container_name}]",
+            intent="[cosmos_save_to_container]",
+            message=f"Saved {saved} items to {container_name}",
+            no_save=True,
+        )
 
     def get_recent_articles(
         self, person: str, recent_days: int = 1, last_scrape_hours: int = 24
@@ -189,7 +283,14 @@ class StorageMCP:
                 )
             )
         except exceptions.CosmosHttpResponseError as e:
-            print(f"[cosmos] Error querying articles: {e}", file=sys.stderr)
+            self.logger.log(
+                level="ERROR",
+                event="[cosmos_error_container_query]",
+                intent="[cosmos_get_recent_articles]",
+                error=str(e),
+                exc_info=True,
+            )
+            # print(f"[cosmos] Error querying articles: {e}", file=sys.stderr)
             return []
 
         if not items:
@@ -267,7 +368,13 @@ class StorageMCP:
                 )
             )
         except exceptions.CosmosHttpResponseError as e:
-            print(f"[cosmos] Error retrieving all HNWI info: {e}", file=sys.stderr)
+            self.logger.log(
+                level="ERROR",
+                event="[cosmos_error_hnwi_query]",
+                intent="[cosmos_get_all_hnwi_info]",
+                error=str(e),
+                exc_info=True,
+            )
             return []
 
         return query_result
@@ -296,9 +403,16 @@ class StorageMCP:
                 )
             )
         except exceptions.CosmosHttpResponseError as e:
-            print(
-                f"[cosmos] Error retrieving financial data for {symbol}: {e}",
-                file=sys.stderr,
+            # print(
+            #     f"[cosmos] Error retrieving financial data for {symbol}: {e}",
+            #     file=sys.stderr,
+            # )
+            self.logger.log(
+                level="WARNING",
+                event="[cosmos_error_findata_query]",
+                intent="[cosmos_get_financial_data]",
+                error=str(e),
+                exc_info=True,
             )
             return {}
 
@@ -323,5 +437,12 @@ class StorageMCP:
             symbols = [item["symbol"] for item in query_result if "symbol" in item]
             return symbols
         except exceptions.CosmosHttpResponseError as e:
-            print(f"[cosmos] Error retrieving all symbols: {e}", file=sys.stderr)
+            # print(f"[cosmos] Error retrieving all symbols: {e}", file=sys.stderr)
+            self.logger.log(
+                level="ERROR",
+                event="[cosmos_error_finsymbol_query]",
+                intent="[cosmos_get_all_financials_symbol]",
+                error=str(e),
+                exc_info=True,
+            )
             return []
