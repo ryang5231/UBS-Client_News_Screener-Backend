@@ -40,23 +40,44 @@ class InvalidArticleFormatError(AdvisoryError):
 
 def sanitize_summaries(summaries):
     """
-    Remove summaries that are invalid JSON or contain corrupted text.
+    Keep only items with sane text in summary/content.
+    Stop scanning the entire JSON for 'garbage' markers (it hits _etag etc.).
     """
     clean = []
     for s in summaries:
-        try:
-            # Ensure JSON-serializable
-            json.dumps(s)
-
-            # Optional: detect obviously broken DeepSeek-style garbage
-            summary_text = json.dumps(s).lower()
-            if re.search(r"000000+|<｜begin|<\|begin", summary_text):
-                continue
-
-            clean.append(s)
-        except Exception:
-            # Skip invalid or unserializable summaries
+        if not isinstance(s, dict):
             continue
+
+        # ensure JSON-serializable (debug safety)
+        try:
+            json.dumps(s)
+        except Exception:
+            continue
+
+        # pull candidate text only from human text fields
+        summary = s.get("summary")
+        if isinstance(summary, dict):
+            s_text = (summary.get("summary_text") or "").strip()
+        elif isinstance(summary, str):
+            s_text = summary.strip()
+        else:
+            s_text = ""
+
+        c_text = (s.get("content") or "").strip()
+
+        candidate = (s_text + "\n" + c_text).lower()
+
+        # reject only on known LLM token garbage in the TEXT (not on json/etag)
+        if re.search(
+            r"<\|begin_of_sentence\|>|<\|end_of_text\|>|<\|endoftext\|>", candidate
+        ):
+            continue
+        if re.search(r"<\\uff5cbegin\\u2581of\\u2581sentence\\uff5c>", candidate):
+            continue
+        # (removed: r"000000+" — it falsely trips on Cosmos _etag)
+
+        clean.append(s)
+
     return clean
 
 
@@ -241,14 +262,23 @@ def generate_advice(
 
     hitl_instructions = params.get("hitl_rerun_details", "")
 
-    combined_text = "\n\n".join(
-        [
-            f"Title: {a.get('title', 'Untitled')}\n"
-            f"Content: {a.get('summary', {}).get('summary_text') or a.get('content', '')}"
-            for a in cleaned_articles
-            if a.get("summary", {}).get("summary_text") or a.get("content")
-        ]
-    )
+    combined_chunks = []
+    for a in cleaned_articles:
+        title = a.get("title", "Untitled")
+        content = ""
+
+        summ = a.get("summary")
+        if isinstance(summ, dict):
+            content = summ.get("summary_text") or ""
+        elif isinstance(summ, str):
+            content = summ
+        if not content:
+            content = a.get("content", "")
+
+        if content:
+            combined_chunks.append(f"Title: {title}\nContent: {content}")
+
+    combined_text = "\n\n".join(combined_chunks)
 
     hnwi_info: Dict[str, Any] = params.get("hnwi_info") or {}
 
