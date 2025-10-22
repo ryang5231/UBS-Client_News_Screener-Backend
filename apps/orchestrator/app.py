@@ -59,37 +59,6 @@ def llm_hitl(
     return llm.chat_json(HITL_SYSTEM, f"{ctx}\nClassify this: {user_text}")
 
 
-def route_intent_regex(user_text: str, routes_cfg: dict) -> dict:
-    text = user_text.lower()
-
-    # NEW: Detect financial intent
-    if "financials for" in text or "ebitda" in text or "cash flow" in text:
-        m = re.search(r"for ([A-Za-z0-9 .,'-]+)", user_text, re.IGNORECASE)
-        symbol = m.group(1).strip().upper() if m else ""
-        return {
-            "intent": Intent.FINANCIAL_LOOKUP,
-            "slots": {"symbol": symbol, "entity": "", "time_window": {"since_days": 7}},
-            "needs_clarification": symbol == "",
-        }
-
-    # Existing news/advisory/summarize
-    for intent in routes_cfg.get("intents", []):
-        if any(p in text for p in intent.get("patterns", [])):
-            m = re.search(r"about ([A-Za-z0-9 .,'-]+)\??", user_text, re.IGNORECASE)
-            entity = m.group(1).strip() if m else ""
-            return {
-                "intent": intent["name"],
-                "slots": {"entity": entity, "time_window": {"since_days": 7}},
-                "needs_clarification": entity == "",
-            }
-
-    return {
-        "intent": Intent.SMALL_TALK,
-        "slots": {"entity": "", "time_window": {"since_days": 7}},
-        "needs_clarification": False,
-    }
-
-
 def _state_to_dict(x):
     """Coerce LangGraph return value to a plain dict, whether it's a dataclass or already a dict."""
     if isinstance(x, dict):
@@ -100,6 +69,11 @@ def _state_to_dict(x):
         return dict(vars(x))
     except Exception:
         return {"_raw": x}
+
+
+def _as_dict(x: Any) -> Dict[str, Any]:
+    """Return x if it's a dict, else a new empty dict. Helps mypy avoid Optional unions."""
+    return x if isinstance(x, dict) else {}
 
 
 # ---------- state model ----------
@@ -513,47 +487,51 @@ class Orchestrator:
     # Graph nodes
     # --------------------------
     def _n_route(self, state: GraphState) -> GraphState:
-        prev_intent = (self._session_mem or {}).get("last_intent")
-        prev_entity = (self._session_mem or {}).get("last_entity")
-        time_window = (self._session_mem or {}).get("time_window")
-        awaiting_pre = bool((self._session_mem or {}).get("awaiting_pre_hitl"))
+        prev_intent = self._session_mem.get("last_intent")
+        prev_entity = self._session_mem.get("last_entity")
+        time_window = self._session_mem.get("time_window")
+        awaiting_pre = bool(self._session_mem.get("awaiting_pre_hitl"))
 
-        routed = None
+        routed: Dict[str, Any] = {}
 
         # Try LLM routing first
         if self.llm:
             try:
-                routed = llm_route(
+                tmp = llm_route(
                     self.llm,
                     state.text,
                     prev_intent=prev_intent,
                     prev_entity=prev_entity,
                     time_window=time_window,
                 )
-                intent_str = routed.get("intent", Intent.SMALL_TALK.value)
+                routed = _as_dict(tmp)
+
                 self.logger.log(
                     level="DEBUG",
                     event="route_prelim_done",
-                    message=f"Routed intent: {routed}, prev_intent={prev_intent == Intent.ADVISE.value if prev_intent else False}",
+                    message=f"Routed intent: {routed}, prev_intent={bool(prev_intent == Intent.ADVISE.value) if prev_intent else False}",
                     session_id=self._session_id or "default",
                     user_input=state.text,
                     intent=str(routed.get("intent")),
-                    entity=(routed.get("slots", {}) or {}).get("entity"),
+                    entity=_as_dict(routed.get("slots")).get("entity"),
                 )
 
                 # If we're awaiting pre-approval, force HITL classification (hybrid)
                 if awaiting_pre:
                     try:
-                        routed = llm_hitl(
+                        tmp_hitl = llm_hitl(
                             self.llm,
                             state.text,
                             prev_intent=prev_intent,
                             prev_entity=prev_entity,
                             time_window=time_window,
                         )
-                        routed["intent"] = Intent.HITL
+                        routed = _as_dict(tmp_hitl)
+                        # ensure it's rendered as HITL for downstream logic
+                        routed["intent"] = Intent.HITL.value
                     except LLMError:
-                        routed = None
+                        # keep routed as is
+                        pass
 
             except LLMError as e:
                 self.logger.log(
@@ -563,23 +541,16 @@ class Orchestrator:
                     user_input=state.text,
                     error=str(e),
                 )
-                routed = None
-
-        # Regex fallback
-        if not routed:
-            routed = route_intent_regex(state.text, self.routes_cfg)
+                routed = {}
 
         # Deterministic fallback when awaiting pre-HITL and LLM didn't yield a proper decision
         if awaiting_pre:
-            hitl_part = (
-                (routed.get("slots", {}) or {}).get("hitl")
-                if isinstance(routed, dict)
-                else None
-            )
-            decision_missing = not (
-                hitl_part and isinstance(hitl_part, dict) and hitl_part.get("decision")
-            )
-            if routed.get("intent") != Intent.HITL and decision_missing:
+            slots_for_check = _as_dict(routed.get("slots"))
+            hitl_part = _as_dict(slots_for_check.get("hitl"))
+            decision_missing = not bool(hitl_part.get("decision"))
+
+            routed_intent = routed.get("intent")
+            if (routed_intent != Intent.HITL) and decision_missing:
                 kw = self._keyword_to_hitl(
                     state.text, prev_entity or "", time_window or {}
                 )
@@ -587,18 +558,19 @@ class Orchestrator:
                     routed = kw
 
         # Normalize into state
-        intent_str = routed.get("intent", Intent.SMALL_TALK.value)
+        intent_raw = routed.get("intent", Intent.SMALL_TALK.value)
         try:
-            state.intent = Intent(intent_str)
+            state.intent = Intent(intent_raw)  # type: ignore[arg-type]
         except ValueError:
             state.intent = Intent.SMALL_TALK
-        slots = routed.get("slots", {}) or {}
+
+        slots = _as_dict(routed.get("slots"))
 
         # HITL slots (if any)
-        hitl = slots.get("hitl") if isinstance(slots.get("hitl"), dict) else None
+        hitl = _as_dict(slots.get("hitl"))
         if hitl:
             try:
-                state.hitl_decision = HitlDecision(hitl.get("decision"))
+                state.hitl_decision = HitlDecision(hitl.get("decision"))  # type: ignore[arg-type]
             except (ValueError, TypeError):
                 state.hitl_decision = HitlDecision.NIL
             state.insight_id = hitl.get("insight_id")
@@ -607,7 +579,7 @@ class Orchestrator:
                 try:
                     self._session_mem["hitl_rerun_reason"] = HitlRerunReason(
                         hitl.get("rerun_reason")
-                    )
+                    )  # type: ignore[arg-type]
                 except (ValueError, TypeError):
                     self._session_mem["hitl_rerun_reason"] = HitlRerunReason.NIL
                 self.logger.log(
@@ -616,7 +588,7 @@ class Orchestrator:
                     session_id=self._session_id or "default",
                     user_input=state.text,
                     intent=str(routed.get("intent")),
-                    entity=(routed.get("slots", {}) or {}).get("entity"),
+                    entity=slots.get("entity"),
                     meta={
                         "hitl_rerun_reason": str(
                             self._session_mem["hitl_rerun_reason"]
@@ -628,11 +600,14 @@ class Orchestrator:
         self.logger.log(
             level="INFO",
             event="route_hitl_done",
-            message=f"Routed intent: {routed} HITL: decision={state.hitl_decision}, has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}",
+            message=(
+                f"Routed intent: {routed} HITL: decision={state.hitl_decision}, "
+                f"has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}"
+            ),
             session_id=self._session_id or "default",
             user_input=state.text,
             intent=str(routed.get("intent")),
-            entity=(routed.get("slots", {}) or {}).get("entity"),
+            entity=slots.get("entity"),
         )
 
         # Entity
@@ -641,7 +616,7 @@ class Orchestrator:
         # Financial symbol (fallback: last token)
         if state.intent == Intent.FINANCIAL_LOOKUP:
             state.symbol = (
-                slots.get("symbol", "").strip() or state.text.split()[-1].upper()
+                str(slots.get("symbol") or "").strip() or state.text.split()[-1].upper()
             )
             self.logger.log(
                 level="DEBUG",
@@ -650,33 +625,34 @@ class Orchestrator:
                 session_id=self._session_id or "default",
                 user_input=state.text,
                 intent=str(routed.get("intent")),
-                entity=(routed.get("slots", {}) or {}).get("entity"),
+                entity=slots.get("entity"),
             )
 
         # Time window
+        user_tw = _as_dict(slots.get("time_window"))
         state.since_days = int(
-            (slots.get("time_window") or {}).get(
-                "since_days", self.cfg["defaults"]["time_window_days"]
-            )
+            user_tw.get("since_days", self.cfg["defaults"]["time_window_days"])
         )
 
         # --- Sticky-but-scoped timeframe inheritance ---
-        prev_tw = (self._session_mem or {}).get("time_window") or {}
-        prev_entity = (self._session_mem or {}).get("entity")
+        prev_tw = self._session_mem.get("time_window") or {}
+        prev_entity_mem = self._session_mem.get("entity")
         router_default = self.cfg["defaults"]["time_window_days"]
 
-        # Did the user explicitly set a new window this turn?
-        user_tw = (routed.get("slots", {}) or {}).get("time_window")
-        user_set_days = None
-        if isinstance(user_tw, dict):
-            user_set_days = user_tw.get("since_days")
-
+        user_set_days = user_tw.get("since_days")
         explicitly_set = (user_set_days is not None) and (
             user_set_days != router_default
         )
-        same_entity = bool(state.entity and prev_entity and state.entity == prev_entity)
+        same_entity = bool(
+            state.entity and prev_entity_mem and state.entity == prev_entity_mem
+        )
 
-        if (not explicitly_set) and same_entity and prev_tw.get("since_days"):
+        if (
+            (not explicitly_set)
+            and same_entity
+            and isinstance(prev_tw, dict)
+            and prev_tw.get("since_days")
+        ):
             state.since_days = int(prev_tw["since_days"])
             state.meta["used_memory_time_window"] = True
 
@@ -693,7 +669,7 @@ class Orchestrator:
             Intent.FINANCIAL_LOOKUP,
             Intent.HITL,
         }
-        mem_entity = (self._session_mem or {}).get("entity")
+        mem_entity = self._session_mem.get("entity")
 
         if (not state.entity) and (state.intent in entity_intents) and mem_entity:
             state.entity = (mem_entity or "").lower()
@@ -705,7 +681,7 @@ class Orchestrator:
                 session_id=self._session_id or "default",
                 user_input=state.text,
                 intent=str(routed.get("intent")),
-                entity=(routed.get("slots", {}) or {}).get("entity"),
+                entity=slots.get("entity"),
             )
         else:
             if mem_entity and state.intent not in entity_intents:
@@ -716,7 +692,7 @@ class Orchestrator:
                     session_id=self._session_id or "default",
                     user_input=state.text,
                     intent=str(routed.get("intent")),
-                    entity=(routed.get("slots", {}) or {}).get("entity"),
+                    entity=slots.get("entity"),
                 )
             if "used_memory_entity" in state.meta:
                 del state.meta["used_memory_entity"]
@@ -724,7 +700,11 @@ class Orchestrator:
         self.logger.log(
             level="DEBUG",
             event="routing_complete",
-            message=f"Route->State: intent={state.intent.value}, entity='{state.entity}', symbol='{state.symbol}', since_days={state.since_days}, needs_clar={state.meta.get('needs_clarification')}",
+            message=(
+                f"Route->State: intent={state.intent.value}, entity='{state.entity}', "
+                f"symbol='{state.symbol}', since_days={state.since_days}, "
+                f"needs_clar={state.meta.get('needs_clarification')}"
+            ),
             session_id=self._session_id or "default",
             user_input=state.text,
             intent=state.intent.value,
@@ -1515,23 +1495,21 @@ class Orchestrator:
         self._session_id = session_id
         self._session_mem = self.sessions.get(session_id) or {}
 
-        routed = None
+        routed: Dict[str, Any] = {}
         router_allows_llm = self.cfg.get("routing", {}).get("use_llm", True)
         use_llm_effective = router_allows_llm if use_llm is None else bool(use_llm)
 
         if use_llm_effective and self.llm:
             try:
-                routed = llm_route(
+                tmp = llm_route(
                     self.llm,
                     text,
-                    prev_intent=(self._session_mem or {}).get("last_intent"),
-                    prev_entity=(self._session_mem or {}).get("last_entity"),
+                    prev_intent=self._session_mem.get("last_intent"),
+                    prev_entity=self._session_mem.get("last_entity"),
                 )
+                routed = _as_dict(tmp)
             except LLMError:
-                routed = None
-
-        if not routed:
-            routed = route_intent_regex(text, self.routes_cfg)
+                routed = {}
 
         self.logger.log(
             level="INFO",
@@ -1541,14 +1519,14 @@ class Orchestrator:
             meta={"output": routed},
         )
 
-        # Normalize slots
-        slots = dict(routed.get("slots") or {})
+        # Normalize slots safely
+        slots = _as_dict(routed.get("slots"))
         slots.setdefault("entity", "")
         slots.setdefault("symbol", "")
-        tw = dict(slots.get("time_window") or {})
+        tw = _as_dict(slots.get("time_window"))
         tw.setdefault("since_days", self.cfg["defaults"]["time_window_days"])
         slots["time_window"] = tw
-        hitl = dict(slots.get("hitl") or {})
+        hitl = _as_dict(slots.get("hitl"))
         hitl.setdefault("decision", "")
         hitl.setdefault("patch", "")
         hitl.setdefault("insight_id", "")
