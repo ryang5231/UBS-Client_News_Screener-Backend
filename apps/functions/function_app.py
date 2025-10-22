@@ -1,37 +1,64 @@
 import azure.functions as func
 import logging
-import sys
 import os
-from apps.orchestrator import app as orchestrator_app
+import sys
+from dotenv import load_dotenv
 
-# --- make both root and apps visible ---
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-ROOT_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "../.."))
-APPS_DIR = os.path.join(ROOT_DIR, "apps")
+# --- Locate the project root and ensure it's in sys.path ---
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))  # /apps/functions
+APPS_DIR = os.path.dirname(CURRENT_DIR)  # /apps
+PROJECT_ROOT = os.path.dirname(APPS_DIR)  # /fyp-ubs-backend
 
-for path in [ROOT_DIR, APPS_DIR]:
-    if path not in sys.path:
-        sys.path.insert(0, path)
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
 
-# # optional: debug print paths
-# print("🔍 sys.path =", sys.path)
+# --- Load environment variables ---
+dotenv_path = os.path.join(PROJECT_ROOT, ".env")
+if os.path.exists(dotenv_path):
+    load_dotenv(dotenv_path)
 
+# --- Now we can import project modules ---
+from apps.common.paths import ensure_apps_in_path  # noqa: E402
+
+ensure_apps_in_path()
+
+from apps.orchestrator.mcp_storage import StorageMCP  # noqa: E402
+
+# --- Azure Function app ---
 app = func.FunctionApp()
 
 
 @app.timer_trigger(
-    schedule="0 */5 * * * *",
+    schedule="0 */1 * * * *",
     arg_name="myTimer",
     run_on_startup=False,
     use_monitor=False,
 )
 def NewsNotifier(myTimer: func.TimerRequest) -> None:
+    """
+    Timer-triggered Azure Function that connects to Cosmos DB
+    and retrieves HNWI information for testing.
+    """
     if myTimer.past_due:
         logging.info("The timer is past due!")
 
-    logging.info("FYP-19 timer trigger executed ✅")
-    logging.info(f"Orchestrator module imported: {orchestrator_app.__name__}")
+    logging.info("🚀 FYP-19: Timer trigger executed")
 
-    hnwi_list = ["Elon Musk", "Jensen Huang"]
-    for name in hnwi_list:
-        logging.info(f"Checking news for: {name}")
+    cosmos_url = str(os.getenv("COSMOS_ENDPOINT") or "")
+    cosmos_key = str(os.getenv("COSMOS_KEY") or "")
+    cosmos_db = str(os.getenv("COSMOSDB_NAME") or "")
+
+    if not all([cosmos_url, cosmos_key, cosmos_db]):
+        logging.error("❌ Missing CosmosDB environment variables.")
+        return
+
+    try:
+        storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db)
+        hnwi_list = storage.get_all_hnwi_info()
+
+        logging.info(f"✅ Connected to Cosmos DB. Found {len(hnwi_list)} HNWI entries.")
+        for h in hnwi_list[:5]:
+            logging.info(f"🔹 {h.get('person', '(no name)')}")
+        logging.info("✅ Cosmos test completed successfully.")
+    except Exception as e:
+        logging.error(f"❌ Error connecting to Cosmos DB: {e}")
