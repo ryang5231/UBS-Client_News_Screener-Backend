@@ -2,17 +2,16 @@ import hashlib
 import re
 import sys
 from typing import Any
-import logging
-from orchestrator.mcp_logger import LoggerMCP
-
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
-from common.paths import ensure_apps_in_path
 from dotenv import load_dotenv
+import logging
+from apps.common.paths import ensure_apps_in_path
 
-load_dotenv()
 ensure_apps_in_path()
+load_dotenv()
 
+from orchestrator.mcp_logger import LoggerMCP  # noqa: E402
 from common.yaml_config import mcp_log_cfg  # noqa: E402
 
 CONTAINER_CONFIG = {
