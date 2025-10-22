@@ -2,6 +2,7 @@ import azure.functions as func
 import logging
 import os
 import sys
+import requests
 from dotenv import load_dotenv
 
 # --- Locate the project root and ensure it's in sys.path ---
@@ -36,29 +37,55 @@ app = func.FunctionApp()
 )
 def NewsNotifier(myTimer: func.TimerRequest) -> None:
     """
-    Timer-triggered Azure Function that connects to Cosmos DB
-    and retrieves HNWI information for testing.
+    Timer-triggered Azure Function that connects to Cosmos DB,
+    retrieves HNWI info, and calls the orchestrator for recent news.
     """
     if myTimer.past_due:
         logging.info("The timer is past due!")
 
     logging.info("🚀 FYP-19: Timer trigger executed")
 
+    # --- Load configuration ---
     cosmos_url = str(os.getenv("COSMOS_ENDPOINT") or "")
     cosmos_key = str(os.getenv("COSMOS_KEY") or "")
     cosmos_db = str(os.getenv("COSMOSDB_NAME") or "")
+    orchestrator_url = str(os.getenv("ORCHESTRATOR_URL") or "")
 
-    if not all([cosmos_url, cosmos_key, cosmos_db]):
-        logging.error("❌ Missing CosmosDB environment variables.")
+    if not all([cosmos_url, cosmos_key, cosmos_db, orchestrator_url]):
+        logging.error("❌ Missing environment variables.")
         return
 
+    # --- Connect to Cosmos DB ---
     try:
         storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db)
         hnwi_list = storage.get_all_hnwi_info()
-
         logging.info(f"✅ Connected to Cosmos DB. Found {len(hnwi_list)} HNWI entries.")
-        for h in hnwi_list[:5]:
-            logging.info(f"🔹 {h.get('person', '(no name)')}")
-        logging.info("✅ Cosmos test completed successfully.")
     except Exception as e:
         logging.error(f"❌ Error connecting to Cosmos DB: {e}")
+        return
+
+    # --- Query orchestrator for each HNWI ---
+    headers = {"Content-Type": "application/json"}
+    for hnwi in hnwi_list:
+        name = hnwi.get("person") or "unknown"
+        prompt = f"recent news on {name}"
+        payload = {"text": prompt}
+
+        try:
+            logging.info(f"🟦 Querying orchestrator for {name}...")
+            response = requests.post(
+                f"{orchestrator_url}/chat", json=payload, headers=headers, timeout=30
+            )
+
+            if response.status_code == 200:
+                result = response.json()
+                logging.info(f"🟩 Orchestrator response for {name}: {result}")
+            else:
+                logging.warning(
+                    f"⚠️ Orchestrator returned {response.status_code} for {name}"
+                )
+
+        except Exception as e:
+            logging.error(f"❌ Error querying orchestrator for {name}: {e}")
+
+    logging.info("✅ FYP-19 orchestrator integration test completed.")
