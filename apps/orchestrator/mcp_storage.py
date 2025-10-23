@@ -2,17 +2,16 @@ import hashlib
 import re
 import sys
 from typing import Any
-import logging
-from orchestrator.mcp_logger import LoggerMCP
-
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
-from common.paths import ensure_apps_in_path
 from dotenv import load_dotenv
+import logging
+from apps.common.paths import ensure_apps_in_path
 
-load_dotenv()
 ensure_apps_in_path()
+load_dotenv()
 
+from orchestrator.mcp_logger import LoggerMCP  # noqa: E402
 from common.yaml_config import mcp_log_cfg  # noqa: E402
 
 CONTAINER_CONFIG = {
@@ -168,7 +167,7 @@ class StorageMCP:
                     level="DEBUG",
                     event="[cosmos_duplicate_found]",
                     intent="[cosmos_is_duplicate]",
-                    message=f'Duplicate id {item["id"]} found in {container_name}',
+                    message=f"Duplicate id {item['id']} found in {container_name}",
                 )
                 return True
         except exceptions.CosmosResourceNotFoundError:
@@ -176,7 +175,7 @@ class StorageMCP:
                 level="DEBUG",
                 event="[cosmos_duplicate_not_found]",
                 intent="[cosmos_is_duplicate]",
-                message=f'Item id {item["id"]} not found in {container_name}',
+                message=f"Item id {item['id']} not found in {container_name}",
             )
             return False
         except exceptions.CosmosHttpResponseError as e:
@@ -190,12 +189,35 @@ class StorageMCP:
             # print(f"[cosmos] Error checking duplicate: {e}", file=sys.stderr)
         return False
 
+    def count_items(self, container_name: str) -> int:
+        """
+        Return the number of items in the given Cosmos DB container.
+        Lightweight query for counting documents.
+        """
+        try:
+            container = self.db.get_container_client(container_name)
+            query = "SELECT VALUE COUNT(1) FROM c"
+            result = list(
+                container.query_items(query=query, enable_cross_partition_query=True)
+            )
+            return int(result[0]) if result else 0
+        except exceptions.CosmosHttpResponseError as e:
+            self.logger.log(
+                level="ERROR",
+                event=f"[cosmos_error_count_{container_name}]",
+                intent="[cosmos_count_items]",
+                error=str(e),
+                exc_info=True,
+            )
+            return 0
+
     def save_to_container(
         self, data, container_name: str, check_duplicate: bool = True
-    ):
+    ) -> int:
         """
         Save a list of items (or a single item) to the specified Cosmos DB container.
         Skips duplicates based on 'id' if check_duplicate is True.
+        Returns: number of new items saved.
         """
         if not data:
             self.logger.log(
@@ -205,8 +227,7 @@ class StorageMCP:
                 message=f"No data to save to {container_name}",
                 no_save=True,
             )
-            # print(f"[cosmos] No data to save to {container_name}", file=sys.stderr)
-            return
+            return 0
 
         container = self.db.get_container_client(container_name)
         items = data if isinstance(data, list) else [data]
@@ -215,14 +236,9 @@ class StorageMCP:
         for item in items:
             clean_item = self._prepare_cosmos_doc(item, container_name)
 
-            # Check for duplicates only if requested
             if check_duplicate and self._is_duplicate(
                 container, clean_item, container_name
             ):
-                # print(
-                #     f"[cosmos] Skipping duplicate item with id: {clean_item['id']}",
-                #     file=sys.stderr,
-                # )
                 self.logger.log(
                     level="DEBUG",
                     event="[cosmos_duplicate_skipped]",
@@ -244,16 +260,15 @@ class StorageMCP:
                     exc_info=True,
                     no_save=True,
                 )
-                # print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
-
-        # print(f"[cosmos] Saved {saved} items to {container_name}", file=sys.stderr)
         self.logger.log(
             level="DEBUG",
             event=f"[cosmos_success_save_to_{container_name}]",
             intent="[cosmos_save_to_container]",
-            message=f"Saved {saved} items to {container_name}",
+            message=f"Saved {saved} new items to {container_name}",
             no_save=True,
         )
+
+        return saved
 
     def get_recent_articles(
         self, person: str, recent_days: int = 1, last_scrape_hours: int = 24
@@ -309,7 +324,9 @@ class StorageMCP:
         last_scrape = items[0]["_publish_dt"]
         now = datetime.now(timezone.utc)
 
-        if (now - last_scrape) > timedelta(hours=last_scrape_hours):
+        if (
+            now.replace(tzinfo=timezone.utc) - last_scrape.replace(tzinfo=timezone.utc)
+        ) > timedelta(hours=last_scrape_hours):
             # Last scrape is too old
             return []
 
@@ -318,7 +335,8 @@ class StorageMCP:
         recent_articles = [
             {k: v for k, v in item.items() if k != "_publish_dt"}
             for item in items
-            if item["_publish_dt"] >= threshold_date
+            if item["_publish_dt"].replace(tzinfo=timezone.utc)
+            >= threshold_date.replace(tzinfo=timezone.utc)
         ]
 
         return recent_articles

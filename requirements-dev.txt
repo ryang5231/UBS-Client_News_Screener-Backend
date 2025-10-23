@@ -11,3 +11,4 @@ types-PyYAML==6.0.12.20250822
 pytest==8.4.1
 pytest-asyncio==1.1.0
 httpx==0.28.1
+deepeval==3.6.7

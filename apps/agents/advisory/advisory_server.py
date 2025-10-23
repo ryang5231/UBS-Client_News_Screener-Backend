@@ -13,11 +13,18 @@ import time
 from typing import Any, Dict
 import uuid
 import yaml
+from deepeval.dataset import EvaluationDataset, Golden
+from deepeval.tracing import observe, update_llm_span
 
 certifi.where()
 ssl_context = ssl.create_default_context(cafile=certifi.where())
 
 load_dotenv()
+
+dataset = EvaluationDataset()
+g = dataset.goldens
+dataset_alias = os.environ.get("DEEPEVAL_ADV_DATASET")
+dataset.pull(alias=dataset_alias)
 
 
 class AdvisoryError(Exception):
@@ -135,7 +142,7 @@ def clean_model_json(raw_output: str) -> dict:
 # OpenRouter advisor
 # -------------------------
 class OpenRouterAdvisoryModel:
-    def __init__(self, api_key: str, model: str = "deepseek/deepseek-chat-v3.1:free"):
+    def __init__(self, api_key: str, model: str = "deepseek/deepseek-chat-v3.1"):
         self.api_key = api_key
         self.model = model
         self.base_url = "https://openrouter.ai/api/v1/chat/completions"
@@ -144,6 +151,7 @@ class OpenRouterAdvisoryModel:
             "Content-Type": "application/json",
         }
 
+    @observe()
     def extract_sentiments(
         self, articles: str, person: str, hnwi_info: dict, hitl_instructions: str
     ) -> Dict:
@@ -206,6 +214,50 @@ class OpenRouterAdvisoryModel:
             return {"model_type": self.model, "success": False, "error": "Timeout"}
         except Exception as e:
             return {"model_type": self.model, "success": False, "error": str(e)}
+        finally:
+            if resp is not None:
+                try:
+                    # record payload as example test input for use later
+                    # populate expected output later
+                    dataset_goldens = dataset.goldens
+                    current_gold = Golden(input=prompt)
+
+                    input_exists = any(
+                        golden.get("input") == prompt for golden in dataset_goldens
+                    )
+                    goldens_to_add = []
+                    if not input_exists:
+                        goldens_to_add.append(current_gold)
+                    # Get the response content for actual_output
+                    # actual_output = ""
+                    # if data and "choices" in data and len(data["choices"]) > 0:
+                    # actual_output = data["choices"][0]["message"]["content"].strip()
+
+                    # Get token counts from DeepSeek's response
+                    input_token_count = 0
+                    output_token_count = 0
+                    if data and "usage" in data:
+                        usage = data["usage"]
+                        input_token_count = usage.get("prompt_tokens", 0)
+                        output_token_count = usage.get("completion_tokens", 0)
+
+                    # Update tracing with proper values
+                    # test_case = LLMTestCase(input=current_gold.input, actual_output=actual_output)
+
+                    # dataset_test_cases = dataset.test_cases
+                    # tc_exists = any(tc.get("input") == prompt and tc.get("actual_output") == actual_output
+                    #                     for tc in dataset_test_cases)
+                    # if not tc_exists:
+                    #     dataset.add_test_case(test_case)
+                    # update_current_trace(test_case=test_case)
+                    update_llm_span(
+                        input_token_count=input_token_count,
+                        output_token_count=output_token_count,
+                    )
+                    dataset.push(alias=dataset_alias, goldens=goldens_to_add)
+                except Exception as e:
+                    # Log tracing error but don't break the main function
+                    print(f"Tracing error: {e}", file=sys.stderr)
 
 
 def generate_advice(
