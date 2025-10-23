@@ -60,6 +60,10 @@ Thumbs.db
 # Venv
 .venv/
 
+# DeepEval artifacts
+.deepeval_telemetry.txt
+.env.local
+
 # Ignore data folder
 data/
 apps/agents/advisory/results

@@ -13,18 +13,49 @@ import time
 from typing import Any, Dict
 import uuid
 import yaml
+import logging
+import io
+import contextlib
 from deepeval.dataset import EvaluationDataset, Golden
 from deepeval.tracing import observe, update_llm_span
+from deepeval.confident.types import ConfidentApiError
+import deepeval
+
+
+logging.basicConfig(
+    level=logging.CRITICAL,  # Only show CRITICAL errors
+    format="%(message)s",
+    stream=sys.stderr,
+    force=True,  # Override any existing configuration
+)
+for logger_name in ["deepeval", "confident", "httpx", "httpcore", "urllib3"]:
+    logging.getLogger(logger_name).setLevel(logging.CRITICAL)
+    logging.getLogger(logger_name).propagate = False
+
 
 certifi.where()
 ssl_context = ssl.create_default_context(cafile=certifi.where())
-
 load_dotenv()
 
-dataset = EvaluationDataset()
-g = dataset.goldens
-dataset_alias = os.environ.get("DEEPEVAL_ADV_DATASET")
-dataset.pull(alias=dataset_alias)
+# Now configure your own logging
+logging.basicConfig(stream=sys.stderr)
+
+# Required to suppress deepeval logging which messess up subprocess comms.
+# any deepeval operation that produces logs must have this
+with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.redirect_stderr(io.StringIO()):
+        deepeval.login(os.environ.get("CONFIDENT_API_KEY_ADVISORY"))
+
+dataset_alias = os.environ.get("DEEPEVAL_DATASET_ADVISORY")
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()):
+            dataset = EvaluationDataset()
+            dataset.pull(alias=dataset_alias)
+except ConfidentApiError:
+    dataset = None
+    # Use stderr for critical errors only
+    print("no goldens found, no pulling...", file=sys.stderr)
 
 
 class AdvisoryError(Exception):
@@ -217,21 +248,35 @@ class OpenRouterAdvisoryModel:
         finally:
             if resp is not None:
                 try:
+                    # Get the response content for actual_output
+                    actual_output = ""
+                    if data and "choices" in data and len(data["choices"]) > 0:
+                        actual_output = data["choices"][0]["message"]["content"].strip()
+
                     # record payload as example test input for use later
                     # populate expected output later
-                    dataset_goldens = dataset.goldens
-                    current_gold = Golden(input=prompt)
-
-                    input_exists = any(
-                        golden.get("input") == prompt for golden in dataset_goldens
-                    )
                     goldens_to_add = []
+                    current_gold = Golden(
+                        input=prompt,
+                        actual_output=actual_output,
+                        custom_column_key_values={"entity": person},
+                    )
+
+                    input_exists = False
+                    if dataset:
+                        dataset_goldens = dataset.goldens
+                        input_exists = any(
+                            golden.input == prompt
+                            and golden.actual_output == actual_output
+                            for golden in dataset_goldens
+                        )
+
                     if not input_exists:
                         goldens_to_add.append(current_gold)
-                    # Get the response content for actual_output
-                    # actual_output = ""
-                    # if data and "choices" in data and len(data["choices"]) > 0:
-                    # actual_output = data["choices"][0]["message"]["content"].strip()
+                        new_dataset = EvaluationDataset(goldens=goldens_to_add)
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            with contextlib.redirect_stderr(io.StringIO()):
+                                new_dataset.push(alias=dataset_alias)
 
                     # Get token counts from DeepSeek's response
                     input_token_count = 0
@@ -241,20 +286,12 @@ class OpenRouterAdvisoryModel:
                         input_token_count = usage.get("prompt_tokens", 0)
                         output_token_count = usage.get("completion_tokens", 0)
 
-                    # Update tracing with proper values
-                    # test_case = LLMTestCase(input=current_gold.input, actual_output=actual_output)
-
-                    # dataset_test_cases = dataset.test_cases
-                    # tc_exists = any(tc.get("input") == prompt and tc.get("actual_output") == actual_output
-                    #                     for tc in dataset_test_cases)
-                    # if not tc_exists:
-                    #     dataset.add_test_case(test_case)
-                    # update_current_trace(test_case=test_case)
-                    update_llm_span(
-                        input_token_count=input_token_count,
-                        output_token_count=output_token_count,
-                    )
-                    dataset.push(alias=dataset_alias, goldens=goldens_to_add)
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            update_llm_span(
+                                input_token_count=input_token_count,
+                                output_token_count=output_token_count,
+                            )
                 except Exception as e:
                     # Log tracing error but don't break the main function
                     print(f"Tracing error: {e}", file=sys.stderr)
