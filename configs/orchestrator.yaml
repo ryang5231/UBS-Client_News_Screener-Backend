@@ -25,12 +25,12 @@ tools:
     financial_search: "fetch_financials"
   summarizer:
     summarize: "summarize"
-    model: "deepseek/deepseek-chat-v3.1:free"
+    model: "deepseek/deepseek-chat-v3.1"
   advisory:
     advise: "generate_advice"
 
 ui:
-  welcome_message: "Hi! I’m your advisor assistant. Ask me for recent news, interests, or summaries about a client or public figure."
+  welcome_message: "Hi! I'm your advisor assistant. Ask me for recent news, interests, or summaries about a client or public figure."
   quick_suggestions:
     - "recent news about Elon Musk"
     - "financials for AAPL"
