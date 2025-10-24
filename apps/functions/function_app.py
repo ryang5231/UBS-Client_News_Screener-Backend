@@ -38,7 +38,9 @@ app = func.FunctionApp()
     use_monitor=False,
 )
 def NewsNotifier(myTimer: func.TimerRequest) -> None:
-    """Timer-triggered Azure Function to fetch and store HNWI news."""
+    """Timer-triggered Azure Function that periodically queries the orchestrator
+    for updates on each HNWI. If new articles are detected, it triggers UI notifications.
+    """
     if myTimer.past_due:
         logging.info("⏰ Timer is past due!")
 
@@ -49,12 +51,13 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
     cosmos_key: str = os.getenv("COSMOS_KEY") or ""
     cosmos_db: str = os.getenv("COSMOSDB_NAME") or ""
     orchestrator_url: str = os.getenv("ORCHESTRATOR_URL") or ""
+    notify_url: str = os.getenv("NOTIFY_URL", "")  # optional frontend notify endpoint
 
     if not all([cosmos_url, cosmos_key, cosmos_db, orchestrator_url]):
         logging.error("❌ Missing required environment variables.")
         return
 
-    # --- Connect to Cosmos DB ---
+    # --- Connect to Cosmos DB (only to get HNWI list) ---
     try:
         storage: StorageMCP = StorageMCP(cosmos_url, cosmos_key, cosmos_db)
         hnwi_list: list[dict[str, Any]] = storage.get_all_hnwi_info()
@@ -80,6 +83,7 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
         success = False
         response: requests.Response | None = None
 
+        # --- Retry loop for orchestrator call ---
         for attempt in range(1, RETRY_LIMIT + 1):
             try:
                 response = requests.post(
@@ -104,8 +108,7 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
                     )
                     time.sleep(RETRY_DELAY)
                 else:
-                    # Non-retryable (e.g., 400 or 404)
-                    break
+                    break  # non-retryable errors
 
             except requests.Timeout:
                 logging.warning(
@@ -123,69 +126,52 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
             time.sleep(INTERVAL_DELAY)
             continue
 
-        result = response.json()
+        # --- Parse orchestrator response ---
+        try:
+            result = response.json()
+        except Exception as e:
+            logging.error(f"❌ Failed to decode JSON for {name}: {e}")
+            time.sleep(INTERVAL_DELAY)
+            continue
+
         text = result.get("text", "")
         meta = result.get("meta", {})
 
-        # --- Parse article links ---
-        new_articles: list[dict[str, Any]] = []
-        if "docs" in meta and isinstance(meta["docs"], list):
-            for doc in meta["docs"]:
-                if isinstance(doc, dict) and "url" in doc:
-                    new_articles.append(
-                        {
-                            "title": doc.get("title", ""),
-                            "url": doc["url"],
-                            "summary": doc.get("summary", text[:500]),
-                            "person": name,
-                            "source": "orchestrator",
-                            "publish_date": datetime.utcnow().isoformat(),
-                            "retrieved_at": datetime.utcnow().isoformat(),
-                        }
-                    )
-        else:
-            # fallback: detect URLs from text if docs missing
-            for word in text.split():
-                if word.startswith("http"):
-                    new_articles.append(
-                        {
-                            "title": "",
-                            "url": word.strip(),
-                            "summary": text[:500],
-                            "person": name,
-                            "source": "orchestrator",
-                            "publish_date": datetime.utcnow().isoformat(),
-                            "retrieved_at": datetime.utcnow().isoformat(),
-                        }
-                    )
+        # --- Log orchestrator output ---
+        logging.info(f"🧾 Raw orchestrator response for {name}: {text[:250]}...")
 
-        if not new_articles:
-            logging.info(f"ℹ️ No new articles detected for {name}.")
-        else:
-            try:
-                before_count: int = getattr(storage, "count_items", lambda _: 0)(
-                    "articles"
-                )
-                storage.save_to_container(
-                    new_articles, "articles", check_duplicate=True
-                )
-                after_count: int = getattr(storage, "count_items", lambda _: 0)(
-                    "articles"
-                )
+        # --- Detect new articles from orchestrator meta ---
+        if meta.get("new_articles"):
+            logging.info(
+                f"🔔 New articles detected for {name}! Triggering UI notification..."
+            )
 
-                saved_count = max(0, after_count - before_count)
-                if saved_count > 0:
-                    logging.info(
-                        f"✅ Saved {saved_count} new articles for {name} (duplicates auto-skipped)."
+            # Optional: notify frontend or event hub
+            if notify_url:
+                try:
+                    notify_payload = {
+                        "person": name,
+                        "message": f"New articles available for {name}",
+                        "timestamp": datetime.utcnow().isoformat(),
+                    }
+                    notify_resp = requests.post(
+                        notify_url,
+                        json=notify_payload,
+                        headers=headers,
+                        timeout=10,
                     )
-                else:
-                    logging.info(
-                        f"ℹ️ No new articles detected for {name} (all were duplicates)."
-                    )
-            except Exception as e:
-                logging.error(f"❌ Failed saving articles for {name}: {e}")
+                    if notify_resp.status_code == 200:
+                        logging.info(f"✅ UI notified successfully for {name}.")
+                    else:
+                        logging.warning(
+                            f"⚠️ Failed to notify UI for {name}: status {notify_resp.status_code}"
+                        )
+                except Exception as e:
+                    logging.error(f"❌ Error notifying UI for {name}: {e}")
+        else:
+            logging.info(f"ℹ️ No new articles for {name}.")
 
         # --- Gentle pacing to avoid rate limiting ---
         time.sleep(INTERVAL_DELAY)
 
-    logging.info("✅ FYP-19: News retrieval + Cosmos update completed successfully.")
+    logging.info("✅ FYP-19: NewsNotifier cycle completed successfully.")
