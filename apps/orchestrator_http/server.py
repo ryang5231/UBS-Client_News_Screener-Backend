@@ -1,8 +1,10 @@
-from fastapi import FastAPI, Response, Cookie
+from fastapi import FastAPI, Response, Cookie, Request, Query
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
-from apps.orchestrator_http.cosmos_server import router as cosmos_router
+from datetime import datetime
+import uuid
+from apps.orchestrator_http.comos_server import router as cosmos_router
 
 from apps.common.paths import (
     CONFIG_DIR,
@@ -16,7 +18,8 @@ ensure_apps_in_path()
 
 from orchestrator.app import Orchestrator, load_yaml  # noqa: E402
 
-app = FastAPI(title="Demo Orchestrator v0:1")
+# --- Initialize app ---
+app = FastAPI(title="Demo Orchestrator v0:2")
 
 app.add_middleware(
     CORSMiddleware,
@@ -32,7 +35,7 @@ app.add_middleware(
 print(f"[INFO] Project root: {PROJECT_ROOT}")
 print(f"[INFO] Config directory: {CONFIG_DIR}")
 
-# Verify configs exist
+# --- Config directory validation ---
 if not CONFIG_DIR.exists():
     raise FileNotFoundError(
         f"Config directory not found at {CONFIG_DIR}. Please check your setup."
@@ -40,7 +43,7 @@ if not CONFIG_DIR.exists():
 
 app.include_router(cosmos_router)
 
-# Singletons (load YAML + start MCP servers once)
+# --- Initialize orchestrator ---
 _mcp = load_yaml(get_config_path("mcp_servers.yaml"))
 _orch = load_yaml(get_config_path("orchestrator.yaml"))
 _routes = load_yaml(get_config_path("routes.yaml"))
@@ -48,7 +51,7 @@ _llm = load_yaml(get_config_path("llm.yaml"))
 orch = Orchestrator(_mcp, _orch, _routes, _llm)
 orch.start()
 
-# Initialize session manager (1 hour TTL)
+# --- Session management ---
 session_manager = get_session_manager(session_ttl_seconds=3600)
 
 
@@ -58,19 +61,16 @@ class ChatIn(BaseModel):
 
 @app.get("/health")
 def health_check():
-    """Health check endpoint for Azure Container Apps"""
-    return {"status": "healthy", "service": "Demo Orchestrator v0:1"}
+    return {"status": "healthy", "service": "Demo Orchestrator v0:2"}
 
 
 @app.get("/")
 def root():
-    """Root endpoint"""
-    return {"message": "Demo Orchestrator v0:1 API", "docs": "/docs"}
+    return {"message": "Demo Orchestrator v0:2 API", "docs": "/docs"}
 
 
 @app.get("/session/info")
 def get_session_info(session_id: Optional[str] = Cookie(None)):
-    """Get information about the current session"""
     if not session_id:
         return {"error": "No session found", "has_session": False}
 
@@ -83,7 +83,6 @@ def get_session_info(session_id: Optional[str] = Cookie(None)):
 
 @app.get("/session/history")
 def get_session_history(session_id: Optional[str] = Cookie(None)):
-    """Get conversation history for the current session"""
     if not session_id:
         return {"error": "No session found", "history": []}
 
@@ -96,20 +95,14 @@ def get_session_history(session_id: Optional[str] = Cookie(None)):
 
 @app.post("/session/delete")
 def delete_session(response: Response, session_id: Optional[str] = Cookie(None)):
-    """Delete the current session and clear cookie"""
     if session_id:
         session_manager.delete_session(session_id)
-
-    # Clear the cookie
     response.delete_cookie(key="session_id")
-
     return {"message": "Session deleted successfully"}
 
 
 @app.post("/welcome")
 def welcome(response: Response, session_id: Optional[str] = Cookie(None)):
-    """Get welcome message - creates session if needed"""
-    # Create session if doesn't exist
     if not session_id or not session_manager.session_exists(session_id):
         session_id = session_manager.create_session()
         response.set_cookie(
@@ -123,7 +116,6 @@ def welcome(response: Response, session_id: Optional[str] = Cookie(None)):
 
     result = orch.welcome(session_id=session_id)
 
-    # Store welcome message in history
     if "response" in result:
         session_manager.add_message(
             session_id=session_id, role="assistant", content=result["response"]
@@ -134,8 +126,6 @@ def welcome(response: Response, session_id: Optional[str] = Cookie(None)):
 
 @app.post("/chat")
 def chat(inp: ChatIn, response: Response, session_id: Optional[str] = Cookie(None)):
-    """Chat endpoint - handles user input and returns orchestrator response"""
-    # Create session if doesn't exist
     if not session_id or not session_manager.session_exists(session_id):
         session_id = session_manager.create_session()
         response.set_cookie(
@@ -147,16 +137,13 @@ def chat(inp: ChatIn, response: Response, session_id: Optional[str] = Cookie(Non
             max_age=3600,
         )
 
-    # Store user message
     session_manager.add_message(session_id=session_id, role="user", content=inp.text)
+    result = (
+        orch.invoke(inp.text, session_id=session_id)
+        if inp.text.strip()
+        else orch.welcome(session_id=session_id)
+    )
 
-    # Get response
-    if not inp.text or not inp.text.strip():
-        result = orch.welcome(session_id=session_id)
-    else:
-        result = orch.invoke(inp.text, session_id=session_id)
-
-    # Store assistant response
     if "response" in result:
         session_manager.add_message(
             session_id=session_id, role="assistant", content=result["response"]
@@ -165,9 +152,113 @@ def chat(inp: ChatIn, response: Response, session_id: Optional[str] = Cookie(Non
     return {**result, "session_id": session_id}
 
 
+@app.post("/notify")
+async def notify(request: Request):
+    """
+    Called by Azure Function when new articles are detected.
+    Stores notification persistently in Cosmos DB ("notifications" container).
+    """
+    data = await request.json()
+    person = data.get("person")
+    message = data.get("message", f"New articles available for {person}")
+    timestamp = data.get("timestamp", datetime.utcnow().isoformat())
+
+    if not person:
+        return {"status": "error", "message": "Missing 'person' field"}
+
+    notification_id = f"notify-{uuid.uuid4()}"
+    notification_doc = {
+        "id": notification_id,
+        "person": person,
+        "message": message,
+        "timestamp": timestamp,
+        "readers": [],
+    }
+
+    try:
+        orch.storage.save_to_container([notification_doc], "notifications")
+        orch.logger.log(
+            level="INFO",
+            event="notify_saved",
+            intent="notify",
+            entity=person,
+            meta={"message": message, "timestamp": timestamp},
+        )
+    except Exception as e:
+        orch.logger.log(
+            level="ERROR",
+            event="notify_save_failed",
+            intent="notify",
+            entity=person,
+            error=str(e),
+        )
+        return {"status": "error", "detail": str(e)}
+
+    return {"status": "ok", "message": f"Notification stored for {person}"}
+
+
+@app.get("/notifications")
+async def get_notifications(
+    client_id: str = Query(..., description="Unique client ID"),
+):
+    """
+    Fetch all unseen notifications for this client.
+    Queries Cosmos DB ("notifications" container).
+    """
+    try:
+        all_notifications = orch.storage.query_container("notifications")
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to fetch notifications: {e}"}
+
+    unseen = [
+        {
+            "id": n.get("id"),
+            "person": n.get("person"),
+            "message": n.get("message"),
+            "timestamp": n.get("timestamp"),
+        }
+        for n in all_notifications
+        if client_id not in (n.get("readers") or [])
+    ]
+
+    return {"count": len(unseen), "notifications": unseen}
+
+
+@app.post("/notifications/mark-read")
+async def mark_read(request: Request):
+    """
+    Marks selected notifications as read for this client.
+    Updates 'readers' array in Cosmos DB.
+    """
+    data = await request.json()
+    client_id = data.get("client_id")
+    ids = data.get("ids", [])
+
+    if not client_id or not isinstance(ids, list):
+        return {"status": "error", "message": "Invalid request body"}
+
+    try:
+        # Fetch notifications, mark as read, re-save
+        all_notifications = orch.storage.query_container("notifications")
+        updated = 0
+        for n in all_notifications:
+            if n.get("id") in ids:
+                readers = n.get("readers", [])
+                if client_id not in readers:
+                    readers.append(client_id)
+                    n["readers"] = readers
+                    orch.storage.save_to_container(
+                        [n], "notifications", check_duplicate=False
+                    )
+                    updated += 1
+
+        return {"status": "ok", "message": f"Marked {updated} notifications as read"}
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to mark read: {e}"}
+
+
 @app.post("/shutdown")
 def shutdown():
-    """Shutdown the orchestrator - stops MCP servers"""
     try:
         orch.stop()
         return {"status": "shutdown", "message": "Orchestrator stopped successfully"}

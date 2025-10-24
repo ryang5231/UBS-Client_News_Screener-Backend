@@ -51,7 +51,7 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
     cosmos_key: str = os.getenv("COSMOS_KEY") or ""
     cosmos_db: str = os.getenv("COSMOSDB_NAME") or ""
     orchestrator_url: str = os.getenv("ORCHESTRATOR_URL") or ""
-    notify_url: str = os.getenv("NOTIFY_URL", "")  # optional frontend notify endpoint
+    notify_url: str = os.getenv("NOTIFY_URL", f"{orchestrator_url}/notify")
 
     if not all([cosmos_url, cosmos_key, cosmos_db, orchestrator_url]):
         logging.error("❌ Missing required environment variables.")
@@ -90,7 +90,7 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
                     f"{orchestrator_url}/chat",
                     json=payload,
                     headers=headers,
-                    timeout=60,
+                    timeout=360,
                 )
 
                 if response.status_code == 200:
@@ -138,15 +138,15 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
         meta = result.get("meta", {})
 
         # --- Log orchestrator output ---
-        logging.info(f"🧾 Raw orchestrator response for {name}: {text[:250]}...")
+        logging.info(f"🧾 Raw orchestrator response for {name}: {str(text)[:250]}...")
 
         # --- Detect new articles from orchestrator meta ---
         if meta.get("new_articles"):
             logging.info(
-                f"🔔 New articles detected for {name}! Triggering UI notification..."
+                f"🔔 New articles detected for {name}! Triggering backend notification..."
             )
 
-            # Optional: notify frontend or event hub
+            # Optional: notify orchestrator / frontend
             if notify_url:
                 try:
                     notify_payload = {
@@ -161,13 +161,16 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
                         timeout=10,
                     )
                     if notify_resp.status_code == 200:
-                        logging.info(f"✅ UI notified successfully for {name}.")
+                        logging.info(f"✅ Notification successfully sent for {name}.")
                     else:
                         logging.warning(
-                            f"⚠️ Failed to notify UI for {name}: status {notify_resp.status_code}"
+                            f"⚠️ Failed to notify for {name}: status {notify_resp.status_code}"
                         )
                 except Exception as e:
-                    logging.error(f"❌ Error notifying UI for {name}: {e}")
+                    logging.error(f"❌ Error notifying backend for {name}: {e}")
+                time.sleep(1)
+            else:
+                logging.info(f"🧪 [Test Mode] Would notify backend for {name}.")
         else:
             logging.info(f"ℹ️ No new articles for {name}.")
 
