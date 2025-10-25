@@ -12,3 +12,4 @@ pytest==8.4.1
 pytest-asyncio==1.1.0
 httpx==0.28.1
 deepeval==3.6.7
+litellm==1.78.7

@@ -1,25 +1,33 @@
-from common.paths import get_config_path
-from dotenv import load_dotenv
 import certifi
-from datetime import datetime, timezone
+import contextlib
+import deepeval
+import io
 import json
+import logging
 import os
 import re
 import requests
 import ssl
 import sys
-import traceback
 import time
-from typing import Any, Dict
+import traceback
 import uuid
 import yaml
-import logging
-import io
-import contextlib
+
+from agents.advisory.advisory_exceptions import (
+    AdvisoryError,
+    InvalidParameterError,
+    InvalidArticleFormatError,
+)
+from common.paths import get_config_path
+from datetime import datetime, timezone
 from deepeval.dataset import EvaluationDataset, Golden
 from deepeval.tracing import observe, update_llm_span
 from deepeval.confident.types import ConfidentApiError
-import deepeval
+from dotenv import load_dotenv
+from typing import Any, Dict
+
+# ensure_apps_in_path()
 
 
 logging.basicConfig(
@@ -41,7 +49,7 @@ load_dotenv()
 logging.basicConfig(stream=sys.stderr)
 
 # Required to suppress deepeval logging which messess up subprocess comms.
-# any deepeval operation that produces logs must have this
+# Any deepeval operation that produces logs must have this
 with contextlib.redirect_stdout(io.StringIO()):
     with contextlib.redirect_stderr(io.StringIO()):
         deepeval.login(os.environ.get("CONFIDENT_API_KEY_ADVISORY"))
@@ -58,22 +66,66 @@ except ConfidentApiError:
     print("no goldens found, no pulling...", file=sys.stderr)
 
 
-class AdvisoryError(Exception):
-    """Base exception for advisory operations"""
+def check_deepeval_goldens(dataset_goldens: list, person: str, articles: str) -> bool:
+    """
+    Ensures variety of goldens in DeepEval by checking if the current HNWI has:
+    1. Enough goldens in the dataset (below NUM_ALLOWED_GOLDENS limit)
+    2. Prompts that use different article summaries
 
-    pass
+    Args:
+        dataset_goldens: List of existing golden examples from DeepEval dataset
+        person: HNWI name/identifier
+        articles: String containing articles in "Title: ... Content: ..." format
 
+    Returns:
+        bool: True if current output should be pushed to dataset, False otherwise
+    """
+    # Filter goldens for the specific person
+    person_goldens = [
+        g
+        for g in dataset_goldens
+        if g.custom_column_key_values
+        and g.custom_column_key_values.get("entity") == person
+    ]
 
-class InvalidParameterError(AdvisoryError):
-    """Raised when parameters are invalid or missing"""
+    num_existing_goldens = len(person_goldens)
+    max_allowed_goldens = int(os.environ.get("NUM_ALLOWED_GOLDENS", 3))
 
-    pass
+    # Check if we've reached the limit for this person
+    if num_existing_goldens >= max_allowed_goldens:
+        return False
 
+    # Extract current article titles AND content
+    current_articles = []
+    article_pattern = r"Title:\s*(.*?)\s*Content:\s*(.*?)(?=\n\nTitle:|\n*$)"
+    matches = re.findall(article_pattern, articles, re.DOTALL)
 
-class InvalidArticleFormatError(AdvisoryError):
-    """Raised when article format is invalid"""
+    for title, content in matches:
+        current_articles.append({"title": title.strip(), "content": content.strip()})
 
-    pass
+    # If no valid articles, allow pushing
+    if not current_articles:
+        return True
+
+    # Check if any existing golden uses the exact same articles (title + content)
+    for golden in person_goldens:
+        prev_input_prompt = golden.input
+
+        # Check if all current articles (title AND content) exist in previous prompt
+        all_articles_match = True
+
+        for article in current_articles:
+            title_in_prev = article["title"] in prev_input_prompt
+            content_in_prev = article["content"] in prev_input_prompt
+
+            if not (title_in_prev and content_in_prev):
+                all_articles_match = False
+                break
+
+        if all_articles_match:
+            return False
+
+    return True
 
 
 def sanitize_summaries(summaries):
@@ -117,21 +169,6 @@ def clean_model_json(raw_output: str) -> dict:
     # Remove markdown code fences (```json, ```, etc.)
     s = re.sub(r"^```(?:json)?\s*\n?", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\n?```\s*$", "", s)
-
-    # Remove trailing special tokens - EXPANDED PATTERNS
-    # Handles <|token|>, <\uff5c...>, and other variations
-    s = re.sub(r"<[^>]*>$", "", s)
-    s = re.sub(r"<\\[^>]*>$", "", s)
-    s = re.sub(r"<\\uff5c[^>]*>$", "", s)  # Unicode variant
-    s = re.sub(r"<\|[^|]*\|>$", "", s)  # Pipe-delimited tokens
-
-    # Remove common trailing tokens that appear after JSON
-    s = re.sub(r"<\\uff5cbegin\\u2581of\\u2581sentence\\uff5c>$", "", s)
-    s = re.sub(r"<\|begin_of_sentence\|>$", "", s)
-    s = re.sub(r"<\|end_of_text\|>$", "", s)
-    s = re.sub(r"<\|endoftext\|>$", "", s)
-
-    # Remove any leading/trailing whitespace again after cleaning
     s = s.strip()
 
     # Find the last closing brace - this helps handle cases where
@@ -182,7 +219,13 @@ class OpenRouterAdvisoryModel:
             "Content-Type": "application/json",
         }
 
-    @observe()
+    @observe(
+        type="agent",
+        model="deepseek/deepseek-chat-v3.1",
+        cost_per_input_token=0.00000027,
+        cost_per_output_token=0.000001,
+        metric_collection="Advisory",
+    )
     def extract_sentiments(
         self, articles: str, person: str, hnwi_info: dict, hitl_instructions: str
     ) -> Dict:
@@ -221,6 +264,28 @@ class OpenRouterAdvisoryModel:
 
             data = resp.json()
             content = data["choices"][0]["message"]["content"].strip()
+            choice = data["choices"][0]
+            finish_reason = choice.get("finish_reason")
+            # fallback in case status code is 200 but response is malformed
+            # Check if generation was incomplete
+            if finish_reason == "length":
+                return {
+                    "model_type": self.model,
+                    "success": False,
+                    "error": f"Generation truncated: hit max_tokens limit ({payload['max_tokens']})",
+                    "error_type": "TRUNCATED_GENERATION",
+                    "content": content,  # Include partial content for debugging
+                    "finish_reason": finish_reason,
+                    "suggested_action": "Increase max_tokens or reduce input length",
+                }
+            elif finish_reason == "content_filter":
+                return {
+                    "model_type": self.model,
+                    "success": False,
+                    "error": "Content filtered by safety systems",
+                    "error_type": "CONTENT_FILTERED",
+                    "finish_reason": finish_reason,
+                }
 
             try:
                 result_json = clean_model_json(content)
@@ -246,7 +311,15 @@ class OpenRouterAdvisoryModel:
         except Exception as e:
             return {"model_type": self.model, "success": False, "error": str(e)}
         finally:
-            if resp is not None:
+            is_valid_golden = False
+            if dataset:
+                dataset_goldens = dataset.goldens
+                is_valid_golden = check_deepeval_goldens(
+                    dataset_goldens, person, articles
+                )
+            else:
+                is_valid_golden = True
+            if resp is not None and is_valid_golden:
                 try:
                     # Get the response content for actual_output
                     actual_output = ""
@@ -254,29 +327,19 @@ class OpenRouterAdvisoryModel:
                         actual_output = data["choices"][0]["message"]["content"].strip()
 
                     # record payload as example test input for use later
-                    # populate expected output later
-                    goldens_to_add = []
+                    # populate expected output later during output evaluation
+                    golden_to_add = []
                     current_gold = Golden(
                         input=prompt,
                         actual_output=actual_output,
                         custom_column_key_values={"entity": person},
                     )
 
-                    input_exists = False
-                    if dataset:
-                        dataset_goldens = dataset.goldens
-                        input_exists = any(
-                            golden.input == prompt
-                            and golden.actual_output == actual_output
-                            for golden in dataset_goldens
-                        )
-
-                    if not input_exists:
-                        goldens_to_add.append(current_gold)
-                        new_dataset = EvaluationDataset(goldens=goldens_to_add)
-                        with contextlib.redirect_stdout(io.StringIO()):
-                            with contextlib.redirect_stderr(io.StringIO()):
-                                new_dataset.push(alias=dataset_alias)
+                    golden_to_add.append(current_gold)
+                    new_dataset = EvaluationDataset(goldens=golden_to_add)
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            new_dataset.push(alias=dataset_alias)
 
                     # Get token counts from DeepSeek's response
                     input_token_count = 0
