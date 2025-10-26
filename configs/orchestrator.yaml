@@ -13,11 +13,11 @@ logging:
     - azure.core.pipeline.policies.http_logging_policy
 
 routing:
-  use_llm: true          # fallbacks to regex if LLM unavailable
+  use_llm: true # fallbacks to regex if LLM unavailable
 
 session_store:
-  kind: memory           # memory | redis
-  ttl_seconds: 3600      # 1 hour idle expiry
+  kind: memory # memory | redis
+  ttl_seconds: 3600 # 1 hour idle expiry
 
 tools:
   retriever:
@@ -28,6 +28,8 @@ tools:
     model: "deepseek/deepseek-chat-v3.1"
   advisory:
     advise: "generate_advice"
+  openai:
+    embedding_model: "text-embedding-3-small"
 
 ui:
   welcome_message: "Hi! I'm your advisor assistant. Ask me for recent news, interests, or summaries about a client or public figure."

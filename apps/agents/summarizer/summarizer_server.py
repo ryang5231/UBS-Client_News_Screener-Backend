@@ -75,6 +75,7 @@ def extract_json_from_text(text: str) -> str | None:
 def summarize_article(article_text: str, title: str) -> dict:
     """
     Call OpenRouter API to summarize a single article in a structured JSON format.
+    Returns: {"summary": {"summary_text": "...", "model_type": "...", ...}}
     """
     url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {
@@ -99,53 +100,86 @@ def summarize_article(article_text: str, title: str) -> dict:
     response = requests.post(url, headers=headers, json=payload, timeout=30)
     response.raise_for_status()
     data = response.json()
-    content = data["choices"][0]["message"]["content"].strip()
 
-    # parse JSON returned by the model
+    content = None
     try:
-        return json.loads(content)
+        choices = data.get("choices", [])
+        if choices and len(choices) > 0:
+            first_choice = choices[0]
+            if isinstance(first_choice, dict):
+                # Try message.content first (OpenAI format)
+                message = first_choice.get("message", {})
+                if isinstance(message, dict):
+                    content = message.get("content")
+                # Fallback to direct content field
+                if not content:
+                    content = first_choice.get("content")
+    except Exception as e:
+        logger.debug("[Summ. MCP] Error extracting content: %s", e)
+
+    if not content or not isinstance(content, str):
+        raise ValueError("No valid text content in API response")
+
+    content = content.strip()
+
+    # Parse JSON returned by the model
+    try:
+        parsed = json.loads(content)
+        return {"summary": parsed}
     except json.JSONDecodeError as e:
-        # fallback in case the model returns invalid JSON
         logger.debug("[Summ. MCP] JSON Decode Error: %s", e, exc_info=True)
         return {
-            "summary_text": content,
-            "model_type": OPENROUTER_MODEL,
-            "is_relevant": True,
-            "created_at": datetime.now(timezone.utc).isoformat() + "Z",
-            "business_area": "news",
-            "is_fact": True,
+            "summary": {
+                "summary_text": content,
+                "model_type": OPENROUTER_MODEL,
+                "is_relevant": True,
+                "created_at": datetime.now(timezone.utc).isoformat() + "Z",
+                "business_area": "news",
+                "content_type": "fact",
+            }
         }
 
 
-def clean_summary_text(summary_obj):
+def clean_summary_text(summary_wrapper: dict) -> str:
     """
-    Ensures summary_text is plain text. If it starts with ```json, parse it.
+    Ensures summary_text is plain text. If it's double-encoded JSON, unwrap it.
+    Expects: {"summary": {"summary_text": "..."}}
+    Returns: Plain text string
     """
+    summary_obj = summary_wrapper.get("summary", {})
     text = summary_obj.get("summary_text", "")
-    json_text = extract_json_from_text(text)
-    if json_text:
-        try:
-            parsed = json.loads(json_text)
-            if isinstance(parsed, dict):
-                return parsed.get("summary_text", text)
-            elif isinstance(parsed, str):
-                return parsed
-        except Exception:
-            pass
+
+    if (
+        isinstance(text, str)
+        and text.strip().startswith('{"')
+        and '"summary_text"' in text
+    ):
+        json_text = extract_json_from_text(text)
+        if json_text:
+            try:
+                parsed = json.loads(json_text)
+                if isinstance(parsed, dict) and "summary_text" in parsed:
+                    return parsed["summary_text"]
+            except Exception:
+                pass
+
     return text
 
 
-def is_valid_summary(summary_obj) -> bool:
+def is_valid_summary(summary_wrapper: dict) -> bool:
     """
     Checks if the summary object contains valid, non-garbage content.
     Returns False if it contains corrupted or placeholder data.
+    Expects: {"summary": {"summary_text": "..."}}
     """
     try:
-        json.dumps(summary_obj)  # Ensure serializable
+        json.dumps(summary_wrapper)  # Ensure serializable
     except Exception:
         return False
 
+    summary_obj = summary_wrapper.get("summary", {})
     text = str(summary_obj.get("summary_text", "")).lower()
+
     if not text.strip():
         return False
 
@@ -157,6 +191,10 @@ def is_valid_summary(summary_obj) -> bool:
 
 
 def summarize(params):
+    """
+    Main summarize function that processes a batch of documents.
+    Returns: {"result": [articles with summary field attached]}
+    """
     docs = params.get("docs", [])
     model_type = OPENROUTER_MODEL
     business_area = "news"
@@ -166,7 +204,7 @@ def summarize(params):
     skipped_count = 0
 
     for d in docs:
-        # ✅ Skip if summary already exists
+        # Skip if summary already exists and is valid
         if "summary" in d and d["summary"].get("summary_text"):
             logger.debug(
                 "[Summ. MCP] Existing summary found for %s",
@@ -179,8 +217,11 @@ def summarize(params):
         title = d.get("title") or d.get("person") or "(untitled)"
         content = d.get("content") or ""
 
+        # Generate summary
         try:
-            summary_obj = summarize_article(content, title)
+            summary_wrapper = summarize_article(
+                content, title
+            )  # Returns {"summary": {...}}
         except Exception as e:
             logger.debug(
                 "[Summ. MCP] Failed to generate summary for %s: %s",
@@ -188,25 +229,32 @@ def summarize(params):
                 e,
                 exc_info=True,
             )
-            summary_obj = {
-                "summary_text": f"[error generating summary: {e}]",
-                "model_type": model_type,
-                "is_relevant": True,
-                "created_at": datetime.now(timezone.utc).isoformat() + "Z",
-                "business_area": business_area,
-                "is_fact": True,
+            summary_wrapper = {
+                "summary": {
+                    "summary_text": f"[error generating summary: {e}]",
+                    "model_type": model_type,
+                    "is_relevant": True,
+                    "created_at": datetime.now(timezone.utc).isoformat() + "Z",
+                    "business_area": business_area,
+                    "content_type": "fact",
+                }
             }
 
-        summary_obj["summary_text"] = clean_summary_text(summary_obj)
+        #  Clean summary_text to unwrap any double-encoded JSON
+        cleaned_text = clean_summary_text(summary_wrapper)
+        summary_wrapper["summary"]["summary_text"] = cleaned_text
 
-        # Omit invalid summaries
-        if not is_valid_summary(summary_obj):
+        #  Validate summary before including
+        if not is_valid_summary(summary_wrapper):
             skipped_count += 1
             logger.warning("[Summ. MCP] Skipping invalid summary for %s", title)
             continue
 
+        #  Attach summary to article and add to results
         new_article = d.copy()
-        new_article["summary"] = summary_obj
+        new_article["summary"] = summary_wrapper[
+            "summary"
+        ]  # Extract just the summary dict
         new_docs.append(new_article)
 
     logger.info(
@@ -223,6 +271,7 @@ DISPATCH = {"summarize": summarize}
 
 
 def main():
+    """Main MCP loop that reads from stdin and writes to stdout."""
     for line in sys.stdin:
         if not line.strip():
             continue
