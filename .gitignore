@@ -61,7 +61,7 @@ Thumbs.db
 .venv/
 
 # DeepEval artifacts
-.deepeval_telemetry.txt
+.deepeval*
 .env.local
 
 # Ignore data folder

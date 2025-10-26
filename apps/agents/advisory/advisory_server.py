@@ -45,7 +45,6 @@ certifi.where()
 ssl_context = ssl.create_default_context(cafile=certifi.where())
 load_dotenv()
 
-# Now configure your own logging
 logging.basicConfig(stream=sys.stderr)
 
 # Required to suppress deepeval logging which messess up subprocess comms.
@@ -242,6 +241,10 @@ class OpenRouterAdvisoryModel:
         payload = {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
+            "reasoning": {
+                "effort": "medium",
+                "exclude": True,
+            },
             "temperature": 0.3,
             "top_p": 0.9,
             "max_tokens": 8192,
