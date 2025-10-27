@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
 from datetime import datetime
 import uuid
-from apps.orchestrator_http.comos_server import router as cosmos_router
+from apps.orchestrator_http.cosmos_server import router as cosmos_router
 
 from apps.common.paths import (
     CONFIG_DIR,

@@ -4,7 +4,6 @@ import sys
 from typing import Any, Optional
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
-import numpy as np
 from dotenv import load_dotenv
 import logging
 from apps.common.paths import ensure_apps_in_path
@@ -269,6 +268,8 @@ class StorageMCP:
             message=f"Saved {saved} new items to {container_name}",
             no_save=True,
         )
+
+        return saved
 
     def get_all_articles(
         self,
