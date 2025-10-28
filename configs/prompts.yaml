@@ -82,8 +82,8 @@ summarizer_sys_prompt: |
   - model_type (String): the model you are using
   - is_relevant (Boolean): true if the summary is relevant
   - created_at (Timestamp): current UTC time in ISO format
-  - business_area (String): category of the article
-  - is_fact (Boolean): true if the content is factual
+  - business_area (String): "One of: 'Markets', 'Banking', 'Investments', 'Technology', 'Policy', 'Economy', 'Corporate', or 'Other'.",
+  - content_type (String): "One of: 'fact', 'rumour', 'opinion'."
 
   Title: {title}
   Content: {article_text}
@@ -180,6 +180,24 @@ hitl_sys_prompt: |
   - If and only if the decision is "rerun", use the best matching rerun reason based on one of: "change_source", "change_timeframe", "shift_focus". If the user's reason does not match the three stated, use "generic".
   - Respond with valid JSON only, no extra text.
 
+factcheck_sys_prompt: |
+  You are a financial fact-checking AI.
+
+  Article to verify:
+  Title: {title}
+  Summary: {summary}
+  Content: {content}
+
+  Evidence from other articles:
+  {evidence_texts}
+
+  Analyze the above and provide a JSON with the following keys:
+  - status: Rumor / Fact / Opinion / Partially Verified
+  - confidence: percentage (0-100)
+  - evidence: short summary of confirming or contradicting evidence
+  - actionable_insight: concise investor-friendly insight
+
+  Respond strictly in JSON format.
 
 smalltalk_sys_prompt: |
   You are a friendly, concise assistant for a private-banking advisor.

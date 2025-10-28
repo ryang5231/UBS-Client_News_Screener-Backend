@@ -3,10 +3,11 @@ import json
 import logging
 import os
 import re
+from typing import List, Dict, Any
 import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Optional, Union
 from datetime import datetime, timezone
 
 import yaml
@@ -16,10 +17,11 @@ from orchestrator.llm import LLMError, build_llm
 from orchestrator.mcp_client import MCPRegistry, MCPToolError
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
+from orchestrator.mcp_factcheck import FactCheckAgent
 from orchestrator.session_store import SessionStore, build_store
+from orchestrator.mcp_embedder import embed as mcp_embed
 from apps.common.enums import HitlDecision, Intent, HitlRerunReason
 from apps.common.paths import ensure_apps_in_path, get_config_path, get_apps_dir
-
 
 ensure_apps_in_path()
 
@@ -269,6 +271,9 @@ class Orchestrator:
         self.cfg = orch_cfg
         self.routes_cfg = routes_cfg
 
+        # Initialize fact-checking agent
+        self.fact_check_agent = FactCheckAgent()
+
         # --- Cosmos DB setup ---
         cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
         cosmos_key = os.getenv("COSMOS_KEY", "")
@@ -318,12 +323,11 @@ class Orchestrator:
                     message="[Orch-Router] LLM unavailable, fallback to regex",
                     session_id=self._session_id or "default",
                     intent="fallback",
-                    entity=None,  # or specify relevant entity if you have one
+                    entity=None,
                     error=str(e),
                     exc_info=True,
                 )
-
-        # Session store (memory default; Redis if configured)
+                # Session store (memory default; Redis if configured)
         ss_cfg = self.cfg.get("session_store") or {}
         self._ttl = int(ss_cfg.get("ttl_seconds", 3600))
         kind = os.getenv("SESSION_STORE_KIND", ss_cfg.get("kind", "memory"))
@@ -740,12 +744,12 @@ class Orchestrator:
                 session_id=self._session_id or "default",
                 intent=state.intent.value,
             )
-            recent_articles = self.storage.get_recent_articles(
+            """ recent_articles = self.storage.get_recent_articles(
                 person=state.entity, recent_days=state.since_days
-            )
+            ) """
 
             # sanity check: did the profile get deleted?
-            if (
+            """ if (
                 recent_articles
                 and isinstance(state.entity, str)
                 and self.storage.get_hnwi_info(state.entity)
@@ -759,7 +763,7 @@ class Orchestrator:
                     entity=state.entity,
                     meta={"articles_count": len(recent_articles)},
                 )
-                return state
+                return state """
 
             # 2) Fall back to retriever MCP
             raw_response = self.retriever_search(
@@ -804,6 +808,10 @@ class Orchestrator:
         return state
 
     def _n_summarize(self, state: GraphState) -> GraphState:
+        """
+        Summarize articles and generate embeddings for similarity search.
+        The summarizer MCP now returns articles with 'summary' field already attached.
+        """
         if state.intent not in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE}:
             self.logger.log(
                 level="INFO",
@@ -813,6 +821,7 @@ class Orchestrator:
                 intent=state.intent.value,
             )
             return state
+
         if not state.entity or not state.docs:
             return state
 
@@ -829,18 +838,46 @@ class Orchestrator:
         docs_to_summarize = []
         final_articles = []
 
+        # Step 1: Separate cached vs new articles
         for d in articles:
             if not isinstance(d, dict) or "content" not in d or "publish_date" not in d:
+                self.logger.log(
+                    level="WARNING",
+                    event="article_invalid_structure",
+                    session_id=self._session_id or "default",
+                    intent=state.intent.value,
+                    entity=state.entity,
+                    meta={
+                        "id": d.get("id", "unknown")
+                        if isinstance(d, dict)
+                        else "malformed"
+                    },
+                )
                 continue
 
             # Check Cosmos DB first
             stored_article = self.storage.get_existing_or_none("articles", d)
             if stored_article:
-                final_articles.append(stored_article)
+                # Validate cached article has required fields
+                if stored_article.get("summary") and stored_article["summary"].get(
+                    "summary_text"
+                ):
+                    final_articles.append(stored_article)
+                else:
+                    self.logger.log(
+                        level="WARNING",
+                        event="cached_article_incomplete",
+                        session_id=self._session_id or "default",
+                        intent=state.intent.value,
+                        entity=state.entity,
+                        meta={"id": stored_article.get("id", "unknown")},
+                    )
             else:
                 docs_to_summarize.append(d)
 
-        # Summarize new articles
+        # Step 2: Summarize new articles
+        newly_valid_articles = []
+
         if docs_to_summarize:
             try:
                 summarized = self.summarizer_summarize(
@@ -857,31 +894,203 @@ class Orchestrator:
                         level="ERROR",
                         event="summarize_unexpected_format",
                         session_id=self._session_id or "default",
-                        intent="summarization",
-                        entity=None,  # replace with relevant entity if available
+                        intent=Intent.SUMMARIZE.value,
+                        entity=state.entity,
                         meta={
-                            "message": "[Orch-summ.] Summarizer returned unexpected format",
+                            "message": "Summarizer returned unexpected format",
                             "returned_type": str(type(new_summaries)),
                         },
                     )
-
+                    # Don't process malformed summaries
+                    state.summary = final_articles
                     return state
 
-                for d, s in zip(docs_to_summarize, new_summaries):
-                    summary_text = s.get("summary", s) if isinstance(s, dict) else s
-                    d["summary"] = summary_text
-                    final_articles.append(d)
+                # Step 3: Process each summarized article
+                for article in new_summaries:
+                    try:
+                        if not isinstance(article, dict):
+                            self.logger.log(
+                                level="WARNING",
+                                event="article_not_dict",
+                                session_id=self._session_id or "default",
+                                intent=Intent.SUMMARIZE.value,
+                                entity=state.entity,
+                                meta={"article_data": str(article)[:100]},
+                            )
+                            continue
 
-                # Save only newly summarized articles
-                self.storage.save_to_container(docs_to_summarize, "articles")
-                self.logger.log(
-                    level="DEBUG",
-                    event="articles_saved",
-                    session_id=self._session_id or "default",
-                    intent=Intent.SUMMARIZE.value,
-                    entity=state.entity,
-                    meta={"saved_count": len(docs_to_summarize)},
-                )
+                        # Validate article has summary with content
+                        summary = article.get("summary", {})
+                        summary_text = summary.get("summary_text", "")
+
+                        if not summary_text or not summary_text.strip():
+                            self.logger.log(
+                                level="WARNING",
+                                event="summary_empty",
+                                session_id=self._session_id or "default",
+                                intent=Intent.SUMMARIZE.value,
+                                entity=state.entity,
+                                meta={"id": article.get("id", "unknown")},
+                            )
+                            continue
+
+                        try:
+                            embedding_result = mcp_embed({"texts": [summary_text]})
+
+                            if (
+                                "result" in embedding_result
+                                and embedding_result["result"]
+                                and len(embedding_result["result"]) > 0
+                            ):
+                                # The result is a list of dicts, each with an 'embedding' key
+                                embedding_data = embedding_result["result"][
+                                    0
+                                ]  # Get first result
+                                embedding_vec = embedding_data.get("embedding")
+
+                                if len(embedding_vec) > 0:
+                                    article["embedding"] = embedding_vec
+                                    # Step 5: Vector search for similar articles
+                                    try:
+                                        person = article.get("person") or state.entity
+
+                                        if person:
+                                            similar_articles = (
+                                                self.storage.vector_search_articles(
+                                                    query_embedding=embedding_vec,
+                                                    person=person,
+                                                    top_k=3,
+                                                )
+                                            )
+
+                                            if similar_articles:
+                                                article["similar_articles"] = [
+                                                    {
+                                                        "id": art.get("id"),
+                                                        "title": art.get("title"),
+                                                        "similarity": art.get(
+                                                            "similarity"
+                                                        ),
+                                                        "content_type": art.get(
+                                                            "content_type"
+                                                        ),
+                                                        "publish_date": art.get(
+                                                            "publish_date"
+                                                        ),
+                                                    }
+                                                    for art in similar_articles
+                                                ]
+                                    except Exception as search_error:
+                                        self.logger.log(
+                                            level="WARNING",
+                                            event="vector_search_failed",
+                                            session_id=self._session_id or "default",
+                                            intent=Intent.SUMMARIZE.value,
+                                            entity=state.entity,
+                                            meta={
+                                                "id": article.get("id", "unknown"),
+                                                "error": str(search_error),
+                                            },
+                                        )
+                        except Exception as e:
+                            self.logger.log(
+                                level="ERROR",
+                                event="embedding_failed",
+                                session_id=self._session_id or "default",
+                                intent=Intent.SUMMARIZE.value,
+                                entity=state.entity,
+                                meta={
+                                    "message": f"Failed to generate embedding: {str(e)}",
+                                    "id": article.get("id", "unknown"),
+                                },
+                            )
+
+                        # Fact-check the article if it has similar articles
+                        if article.get("similar_articles"):
+                            try:
+                                fact_checked_article = (
+                                    self.fact_check_agent.fact_check_article(article)
+                                )
+                                article["fact_check"] = fact_checked_article.get(
+                                    "fact_check", {}
+                                )
+
+                                self.logger.log(
+                                    level="INFO",
+                                    event="fact_check_completed",
+                                    session_id=self._session_id or "default",
+                                    intent=state.intent.value,
+                                    entity=state.entity,
+                                    meta={
+                                        "id": article.get("id", "unknown"),
+                                        "status": article.get("fact_check", {}).get(
+                                            "status", "unknown"
+                                        ),
+                                    },
+                                )
+                            except Exception as e:
+                                self.logger.log(
+                                    level="ERROR",
+                                    event="fact_check_failed",
+                                    session_id=self._session_id or "default",
+                                    intent=state.intent.value,
+                                    entity=state.entity,
+                                    meta={
+                                        "message": f"Failed to fact-check article: {str(e)}",
+                                        "id": article.get("id", "unknown"),
+                                    },
+                                    exc_info=True,
+                                )
+
+                        # Valid article - add to both lists
+                        newly_valid_articles.append(article)
+                        final_articles.append(article)
+
+                    except Exception as article_error:
+                        self.logger.log(
+                            level="ERROR",
+                            event="article_processing_failed",
+                            session_id=self._session_id or "default",
+                            intent=Intent.SUMMARIZE.value,
+                            entity=state.entity,
+                            meta={
+                                "id": article.get("id", "unknown")
+                                if isinstance(article, dict)
+                                else "unknown",
+                                "error": str(article_error),
+                            },
+                        )
+                        # Don't add failed articles to final_articles
+                        continue
+
+                # Step 7: Save only newly validated articles
+                if newly_valid_articles:
+                    try:
+                        self.storage.save_to_container(newly_valid_articles, "articles")
+                        self.logger.log(
+                            level="INFO",
+                            event="articles_saved",
+                            session_id=self._session_id or "default",
+                            intent=Intent.SUMMARIZE.value,
+                            entity=state.entity,
+                            meta={"saved_count": len(newly_valid_articles)},
+                        )
+                    except Exception as save_error:
+                        self.logger.log(
+                            level="ERROR",
+                            event="articles_save_failed",
+                            session_id=self._session_id or "default",
+                            intent=Intent.SUMMARIZE.value,
+                            entity=state.entity,
+                            meta={
+                                "error": str(save_error),
+                                "attempted_count": len(newly_valid_articles),
+                            },
+                        )
+                        # On save failure, don't include these in final_articles
+                        final_articles = [
+                            a for a in final_articles if a not in newly_valid_articles
+                        ]
 
             except Exception as e:
                 self.logger.log(
@@ -889,17 +1098,32 @@ class Orchestrator:
                     event="summarize_failed",
                     session_id=self._session_id or "default",
                     intent=Intent.SUMMARIZE.value,
-                    error=str(e),
+                    entity=state.entity,
+                    meta={"error": str(e)},
                 )
+                # On complete failure, only return cached articles
+                state.summary = final_articles
+                return state
 
+        # Step 8: Update state with validated articles
         state.summary = final_articles
+
+        total_summarized = len([a for a in final_articles if a.get("summary")])
+        newly_summarized = len(newly_valid_articles)
+        cached_count = len(final_articles) - newly_summarized
+
         self.logger.log(
             level="INFO",
             event="summarize_completed",
             session_id=self._session_id or "default",
             intent=Intent.SUMMARIZE.value,
             entity=state.entity,
-            meta={"summarized_count": len(docs_to_summarize)},
+            meta={
+                "total_articles": len(final_articles),
+                "total_summarized": total_summarized,
+                "newly_summarized": newly_summarized,
+                "from_cache": cached_count,
+            },
         )
 
         return state
