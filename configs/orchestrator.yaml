@@ -25,7 +25,7 @@ tools:
     financial_search: "fetch_financials"
   summarizer:
     summarize: "summarize"
-    model: "deepseek/deepseek-chat-v3.1:free"
+    model: "deepseek/deepseek-chat-v3.1"
   advisory:
     advise: "generate_advice"
   openai:
