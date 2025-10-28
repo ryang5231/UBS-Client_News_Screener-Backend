@@ -135,7 +135,7 @@ def clean_model_json(raw_output: str) -> dict:
 # OpenRouter advisor
 # -------------------------
 class OpenRouterAdvisoryModel:
-    def __init__(self, api_key: str, model: str = "deepseek/deepseek-chat-v3.1:free"):
+    def __init__(self, api_key: str, model: str = "deepseek/deepseek-chat-v3.1"):
         self.api_key = api_key
         self.model = model
         self.base_url = "https://openrouter.ai/api/v1/chat/completions"
