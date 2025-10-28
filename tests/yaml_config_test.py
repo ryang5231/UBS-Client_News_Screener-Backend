@@ -168,9 +168,9 @@ class TestRoutesConfig:
         intents = routes_cfg["intents"]
 
         for intent in intents:
-            assert (
-                len(intent["patterns"]) > 0
-            ), f"Intent {intent['name']} has no patterns"
+            assert len(intent["patterns"]) > 0, (
+                f"Intent {intent['name']} has no patterns"
+            )
 
 
 class TestLlmConfig:
@@ -282,9 +282,9 @@ class TestConfigIntegration:
         }
 
         for intent in known_intents:
-            assert (
-                intent in route_intent_names
-            ), f"Intent '{intent}' should be in routes config"
+            assert intent in route_intent_names, (
+                f"Intent '{intent}' should be in routes config"
+            )
 
     def test_config_paths_use_common_paths_utility(self):
         """Test that configs are loaded using paths utility"""
