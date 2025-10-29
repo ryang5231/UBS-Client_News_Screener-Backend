@@ -1126,6 +1126,8 @@ class Orchestrator:
             },
         )
 
+        state.meta["new_articles"] = len(docs_to_summarize) > 0
+
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
@@ -1513,6 +1515,7 @@ class Orchestrator:
                 "needs_clarification": meta.get("needs_clarification", False),
                 "used_memory_entity": meta.get("used_memory_entity", False),
                 "session_id": session_id,
+                "new_articles": meta.get("new_articles", False),
             },
         }
 
