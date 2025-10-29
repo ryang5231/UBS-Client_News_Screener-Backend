@@ -659,3 +659,35 @@ class StorageMCP:
                 query_length=len(query_embedding) if query_embedding else 0,
             )
             raise Exception(f"Error performing local vector search: {str(e)}")
+
+    def query_container(
+        self,
+        container_name: str,
+        query: str | None = None,
+        params: list[dict] | None = None,
+    ) -> list[dict]:
+        """
+        Generic helper to run SQL-style queries against a Cosmos container.
+        Defaults to returning all documents if no query is provided.
+        """
+        try:
+            container = self.db.get_container_client(container_name)
+            # Default query to select all documents
+            final_query = query or "SELECT * FROM c"
+            items = list(
+                container.query_items(
+                    query=final_query,
+                    parameters=params or [],
+                    enable_cross_partition_query=True,
+                )
+            )
+            return items
+        except exceptions.CosmosHttpResponseError as e:
+            self.logger.log(
+                level="ERROR",
+                event=f"[cosmos_query_failed_{container_name}]",
+                intent="[cosmos_query_container]",
+                error=str(e),
+                exc_info=True,
+            )
+            return []
