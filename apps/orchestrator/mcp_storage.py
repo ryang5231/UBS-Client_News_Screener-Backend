@@ -271,6 +271,92 @@ class StorageMCP:
 
         return saved
 
+    def get_all_articles(
+        self,
+        person: str,
+        skip: int = 0,
+        limit: int = 10,
+        title_contains: Optional[str] = None,
+    ) -> dict:
+        """
+        Retrieve paginated articles for a specific person from the articles container.
+
+        :param person: Name of the person to retrieve articles for
+        :param skip: Number of items to skip (for pagination)
+        :param limit: Maximum number of items to return (for pagination)
+        :param title_contains: Optional string to filter articles by title (case-insensitive)
+        :return: Dictionary containing the list of articles and pagination metadata
+        """
+        container = self.db.get_container_client("articles")
+
+        # Build the base WHERE clause
+        where_clause = "c.person = @person"
+        params = [{"name": "@person", "value": person}]
+
+        # Add title filter if provided
+        if title_contains:
+            where_clause += " AND CONTAINS(LOWER(c.title), LOWER(@title_contains))"
+            params.append({"name": "@title_contains", "value": title_contains})
+
+        # Query total count of articles for the person with filters
+        count_query = f"""
+        SELECT VALUE COUNT(1) FROM c
+        WHERE {where_clause}
+        """
+
+        # Query paginated articles with filters, ordered by publish_date descending
+        # Using string interpolation for OFFSET and LIMIT as they must be literals
+        articles_query = f"""
+        SELECT * FROM c
+        WHERE {where_clause}
+        ORDER BY c.publish_date DESC
+        OFFSET {int(skip)} LIMIT {int(limit)}
+        """
+        # No need to add skip/limit to params since they're in the query string
+
+        try:
+            # Get total count
+            count = list(
+                container.query_items(
+                    query=count_query,
+                    parameters=[{"name": "@person", "value": person}],
+                    enable_cross_partition_query=True,
+                )
+            )[0]
+
+            # Get paginated results
+            items = list(
+                container.query_items(
+                    query=articles_query,
+                    parameters=params,
+                    enable_cross_partition_query=True,
+                )
+            )
+
+            return {
+                "items": items,
+                "total": str(count),  # Convert count to string to match expected type
+                "skip": skip,
+                "limit": limit,
+                "has_more": (skip + len(items)) < count,
+            }
+
+        except exceptions.CosmosHttpResponseError as e:
+            self.logger.log(
+                level="ERROR",
+                event="[cosmos_error_container_query]",
+                intent="[cosmos_get_all_articles]",
+                error=str(e),
+                exc_info=True,
+            )
+            return {
+                "items": [],
+                "total": 0,
+                "skip": skip,
+                "limit": limit,
+                "has_more": False,
+            }
+
     def get_recent_articles(
         self, person: str, recent_days: int = 1, last_scrape_hours: int = 24
     ) -> list[dict]:
@@ -572,3 +658,35 @@ class StorageMCP:
                 query_length=len(query_embedding) if query_embedding else 0,
             )
             raise Exception(f"Error performing local vector search: {str(e)}")
+
+    def query_container(
+        self,
+        container_name: str,
+        query: str | None = None,
+        params: list[dict] | None = None,
+    ) -> list[dict]:
+        """
+        Generic helper to run SQL-style queries against a Cosmos container.
+        Defaults to returning all documents if no query is provided.
+        """
+        try:
+            container = self.db.get_container_client(container_name)
+            # Default query to select all documents
+            final_query = query or "SELECT * FROM c"
+            items = list(
+                container.query_items(
+                    query=final_query,
+                    parameters=params or [],
+                    enable_cross_partition_query=True,
+                )
+            )
+            return items
+        except exceptions.CosmosHttpResponseError as e:
+            self.logger.log(
+                level="ERROR",
+                event=f"[cosmos_query_failed_{container_name}]",
+                intent="[cosmos_query_container]",
+                error=str(e),
+                exc_info=True,
+            )
+            return []

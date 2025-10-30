@@ -4,6 +4,7 @@ import os
 import sys
 import requests
 import time
+from datetime import datetime
 from dotenv import load_dotenv
 from typing import Any
 
@@ -31,13 +32,15 @@ app = func.FunctionApp()
 
 @app.timer_trigger(
     schedule="0 */1 * * * *",  # every 1 minute for testing
-    # schedule="0 0 */5 * * *",  # every 5 hours (production)
+    # schedule="0 0 */5 * * *",  # every 5 hours
     arg_name="myTimer",
     run_on_startup=False,
     use_monitor=False,
 )
 def NewsNotifier(myTimer: func.TimerRequest) -> None:
-    """Timer-triggered Azure Function to fetch and store HNWI news."""
+    """Timer-triggered Azure Function that periodically queries the orchestrator
+    for updates on each HNWI. If new articles are detected, it triggers UI notifications.
+    """
     if myTimer.past_due:
         logging.info("⏰ Timer is past due!")
 
@@ -48,12 +51,13 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
     cosmos_key: str = os.getenv("COSMOS_KEY") or ""
     cosmos_db: str = os.getenv("COSMOSDB_NAME") or ""
     orchestrator_url: str = os.getenv("ORCHESTRATOR_URL") or ""
+    notify_url: str = os.getenv("NOTIFY_URL", f"{orchestrator_url}/notify")
 
     if not all([cosmos_url, cosmos_key, cosmos_db, orchestrator_url]):
         logging.error("❌ Missing required environment variables.")
         return
 
-    # --- Connect to Cosmos DB ---
+    # --- Connect to Cosmos DB (only to get HNWI list) ---
     try:
         storage: StorageMCP = StorageMCP(cosmos_url, cosmos_key, cosmos_db)
         hnwi_list: list[dict[str, Any]] = storage.get_all_hnwi_info()
@@ -76,87 +80,101 @@ def NewsNotifier(myTimer: func.TimerRequest) -> None:
         logging.info(f"🟦 Querying orchestrator for {name}...")
 
         payload = {"text": f"recent news on {name}"}
+        success = False
         response: requests.Response | None = None
 
-        # --- Retry loop for reliability ---
+        # --- Retry loop for orchestrator call ---
         for attempt in range(1, RETRY_LIMIT + 1):
             try:
                 response = requests.post(
                     f"{orchestrator_url}/chat",
                     json=payload,
                     headers=headers,
-                    timeout=600,
+                    timeout=360,
                 )
 
                 if response.status_code == 200:
-                    break  # success, exit retry loop
+                    success = True
+                    break
 
                 logging.warning(
                     f"⚠️ Attempt {attempt}/{RETRY_LIMIT} failed for {name}: "
                     f"status {response.status_code}"
                 )
 
-                # Retry on transient errors
                 if response.status_code in [429, 500, 503]:
-                    logging.info(f"⏳ Retrying {name} after transient error...")
+                    logging.info(
+                        f"⏳ Rate-limited or transient error for {name}, retrying..."
+                    )
                     time.sleep(RETRY_DELAY)
                 else:
-                    break  # non-retryable error
+                    break  # non-retryable errors
+
+            except requests.Timeout:
+                logging.warning(
+                    f"⏱️ Timeout on attempt {attempt}/{RETRY_LIMIT} for {name}"
+                )
+                time.sleep(RETRY_DELAY)
             except requests.RequestException as e:
                 logging.warning(
                     f"⚠️ Attempt {attempt}/{RETRY_LIMIT} failed for {name}: {e}"
                 )
                 time.sleep(RETRY_DELAY)
 
-        if not response or response.status_code != 200:
+        if not success or response is None:
             logging.error(f"❌ All {RETRY_LIMIT} attempts failed for {name}")
             time.sleep(INTERVAL_DELAY)
             continue
 
-        # --- Process orchestrator response ---
+        # --- Parse orchestrator response ---
         try:
             result = response.json()
         except Exception as e:
-            logging.error(f"❌ Invalid JSON response for {name}: {e}")
+            logging.error(f"❌ Failed to decode JSON for {name}: {e}")
             time.sleep(INTERVAL_DELAY)
             continue
 
+        text = result.get("text", "")
         meta = result.get("meta", {})
-        docs = meta.get("docs", [])
-        if not isinstance(docs, list):
-            logging.info(f"ℹ️ Orchestrator returned no valid docs for {name}.")
-            continue
 
-        # --- Use original schema directly ---
-        new_articles: list[dict[str, Any]] = []
-        for doc in docs:
-            if isinstance(doc, dict):
-                # ensure 'person' key for partitioning
-                doc["person"] = name
-                new_articles.append(doc)
+        # --- Log orchestrator output ---
+        logging.info(f"🧾 Raw orchestrator response for {name}: {str(text)[:250]}...")
 
-        if not new_articles:
-            logging.info(f"ℹ️ No new articles detected for {name}.")
-            time.sleep(INTERVAL_DELAY)
-            continue
+        # --- Detect new articles from orchestrator meta ---
+        if meta.get("new_articles"):
+            logging.info(
+                f"🔔 New articles detected for {name}! Triggering backend notification..."
+            )
 
-        # --- Save to Cosmos DB ---
-        try:
-            before_count = getattr(storage, "count_items", lambda _: 0)("articles")
-            storage.save_to_container(new_articles, "articles", check_duplicate=True)
-            after_count = getattr(storage, "count_items", lambda _: 0)("articles")
-
-            saved_count = max(0, after_count - before_count)
-            if saved_count > 0:
-                logging.info(f"✅ Saved {saved_count} new articles for {name}.")
+            # Optional: notify orchestrator / frontend
+            if notify_url:
+                try:
+                    notify_payload = {
+                        "person": name,
+                        "message": f"New articles available for {name}",
+                        "timestamp": datetime.utcnow().isoformat(),
+                    }
+                    notify_resp = requests.post(
+                        notify_url,
+                        json=notify_payload,
+                        headers=headers,
+                        timeout=10,
+                    )
+                    if notify_resp.status_code == 200:
+                        logging.info(f"✅ Notification successfully sent for {name}.")
+                    else:
+                        logging.warning(
+                            f"⚠️ Failed to notify for {name}: status {notify_resp.status_code}"
+                        )
+                except Exception as e:
+                    logging.error(f"❌ Error notifying backend for {name}: {e}")
+                time.sleep(1)
             else:
-                logging.info(
-                    f"ℹ️ No new articles detected for {name} (all were duplicates)."
-                )
-        except Exception as e:
-            logging.error(f"❌ Failed saving articles for {name}: {e}")
+                logging.info(f"🧪 [Test Mode] Would notify backend for {name}.")
+        else:
+            logging.info(f"ℹ️ No new articles for {name}.")
 
         # --- Gentle pacing to avoid rate limiting ---
         time.sleep(INTERVAL_DELAY)
 
-    logging.info("✅ FYP-19: News retrieval + Cosmos update completed successfully.")
+    logging.info("✅ FYP-19: NewsNotifier cycle completed successfully.")

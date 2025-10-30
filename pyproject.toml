@@ -1,0 +1,42 @@
+[tool.pytest.ini_options]
+# Pytest configuration for common utilities test suite
+
+# Test discovery patterns
+python_files = ["test_*.py", "*_test.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+
+# Paths to search for tests
+testpaths = ["tests"]
+
+# Markers for categorizing tests
+markers = [
+    "unit: Unit tests for individual functions",
+    "integration: Integration tests for multiple components",
+    "slow: Tests that take longer to run",
+    "edgecase: Tests for edge cases and error conditions",
+]
+
+# Output options
+addopts = [
+    "-v",                    # Verbose output
+    "--tb=short",            # Short traceback format
+    "--strict-markers",      # Strict marker checking
+    "--disable-warnings",    # Disable warnings in output
+    "-ra",                   # Show summary of all test results
+    "--cov=apps.common",     # Code coverage for common utilities
+    "--cov-report=term-missing",  # Show missing lines in coverage
+    "--cov-report=html",     # Generate HTML coverage report
+]
+
+# Minimum Python version
+minversion = "3.10"
+
+# Filter warnings
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::PendingDeprecationWarning",
+]
+
+# Console output
+console_output_style = "progress"

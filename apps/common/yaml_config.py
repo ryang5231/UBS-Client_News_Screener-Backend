@@ -1,6 +1,6 @@
-from apps.common.paths import ensure_apps_in_path, get_config_path
 from pathlib import Path
 import yaml
+from apps.common.paths import ensure_apps_in_path, get_config_path
 
 ensure_apps_in_path()
 
