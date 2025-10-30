@@ -68,7 +68,7 @@ def update_goldens_with_expected_outputs(referer=None, dataset=None):
     updated_goldens = []
 
     for i, golden in enumerate(advisory_goldens):
-        print(f"Processing golden {i+1}/{len(advisory_goldens)}...")
+        print(f"Processing golden {i + 1}/{len(advisory_goldens)}...")
 
         if not golden.expected_output:
             # Generate expected output using DeepSeek
@@ -82,15 +82,15 @@ def update_goldens_with_expected_outputs(referer=None, dataset=None):
                     actual_output=golden.actual_output,
                 )
                 updated_goldens.append(updated_golden)
-                print(f"Generated expected output for golden {i+1}")
+                print(f"Generated expected output for golden {i + 1}")
             else:
                 # don't add any goldens if it failed
-                print(f"Failed to generate expected output for golden {i+1}")
+                print(f"Failed to generate expected output for golden {i + 1}")
 
             # Add delay to avoid rate limiting
             time.sleep(1)
         else:
-            print(f"Golden {i+1} already has an expected output. ", end="")
+            print(f"Golden {i + 1} already has an expected output. ", end="")
             if i != len(advisory_goldens) - 1:
                 print("Continuing...")
             else:
