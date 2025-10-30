@@ -68,3 +68,6 @@ Thumbs.db
 data/
 apps/agents/advisory/results
 *.png
+
+# Testing coverage artifacts
+.coverage
