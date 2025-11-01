@@ -23,7 +23,6 @@ with open(get_config_path("orchestrator.yaml")) as f:
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 OPENROUTER_MODEL = cfg["tools"]["summarizer"]["model"]
 
-
 # -------------------------
 # Utility Functions
 # -------------------------
@@ -64,7 +63,7 @@ def extract_json_from_text(text: str) -> str | None:
             return candidate
         except Exception:
             candidate = re.sub(r",\s*}", "}", candidate)
-            candidate = candidate.replace(""", '"').replace(""", '"')
+            candidate = candidate.replace("“", '"').replace("”", '"')
             try:
                 json.loads(candidate)
                 return candidate

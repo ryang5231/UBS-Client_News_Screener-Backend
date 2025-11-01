@@ -60,7 +60,14 @@ Thumbs.db
 # Venv
 .venv/
 
+# DeepEval artifacts
+.deepeval*
+.env.local
+
 # Ignore data folder
 data/
 apps/agents/advisory/results
 *.png
+
+# Testing coverage artifacts
+.coverage

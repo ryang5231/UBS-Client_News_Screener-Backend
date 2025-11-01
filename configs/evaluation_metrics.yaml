@@ -1,0 +1,47 @@
+metrics:
+  advisory_completeness:
+    type: geval
+    name: Advice Completeness
+    criteria: |
+      Assess the completeness of the information provided in the actual output based on the infomation available in the input prompt.
+      Award a higher score for actual outputs that have managed to correctly extract most information out from the input prompt,
+      and assign lower scores for outputs that neglect information that could be extracted from the input prompt.
+    evaluation_params:
+    - INPUT
+    - EXPECTED_OUTPUT
+    - ACTUAL_OUTPUT
+    threshold: 0.5
+    model: openrouter_deepseek
+
+  advisory_correctness:
+    type: geval
+    name: Advice Correctness
+    criteria: |
+      Check if the actual output is factually aligned to the expected output.
+      Award a higher score if expected and actual outputs are similar, and actual output is factually correct.
+      Tolerate any phrasing differences in the actual output that convey the same meaning as the expected output,
+      but penalize any misleading phrasing or fabricated information in the actual output.
+    evaluation_params:
+    - EXPECTED_OUTPUT
+    - ACTUAL_OUTPUT
+    threshold: 0.5
+    model: openrouter_deepseek
+
+  answer_relevancy:
+    type: answer_relevancy
+    threshold: 0.7
+    model: openrouter_deepseek
+
+  factual_accuracy:
+    type: factual_accuracy
+    threshold: 0.5
+    model: openrouter_deepseek
+
+models:
+  openrouter_deepseek:
+    provider: openrouter
+    model_name: openrouter/openai/gpt-4o-mini
+    temperature: 0.3
+    extra_body:
+      max_tokens: 2000
+      include_reasoning: true

@@ -32,7 +32,7 @@ tools:
     embedding_model: "text-embedding-3-small"
 
 ui:
-  welcome_message: "Hi! I’m your advisor assistant. Ask me for recent news, interests, or summaries about a client or public figure."
+  welcome_message: "Hi! I'm your advisor assistant. Ask me for recent news, interests, or summaries about a client or public figure."
   quick_suggestions:
     - "recent news about Elon Musk"
     - "financials for AAPL"

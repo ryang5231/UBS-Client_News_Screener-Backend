@@ -261,7 +261,6 @@ class StorageMCP:
                     exc_info=True,
                     no_save=True,
                 )
-
         self.logger.log(
             level="DEBUG",
             event=f"[cosmos_success_save_to_{container_name}]",

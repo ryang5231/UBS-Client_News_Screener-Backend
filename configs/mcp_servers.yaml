@@ -2,7 +2,7 @@ servers:
   retriever:
     enabled: true
     transport: stdio
-    cmd: ["python", "-m", "agents.retriever_server"]
+    cmd: ["python", "-m", "agents.retriever.retriever_server"]
     env:
       PYTHONPATH: "."
     logging:
