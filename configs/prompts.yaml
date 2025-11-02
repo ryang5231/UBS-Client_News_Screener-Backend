@@ -75,20 +75,32 @@ advisory_sys_prompt: |
   - If an answer is not supported by any article, explicitly say so and do not fabricate information.
 
 summarizer_sys_prompt: |
-  You are a helpful summarizer. Summarize the following article in a few sentences
-  and return the result as a JSON object with the following fields exactly:
+  You are a helpful summarizer. Analyze the following article and return a structured JSON object with the following fields:
 
-  - summary_text (String): short summary of the article
-  - model_type (String): the model you are using
-  - is_relevant (Boolean): true if the summary is relevant
-  - created_at (Timestamp): current UTC time in ISO format
-  - business_area (String): "One of: 'Markets', 'Banking', 'Investments', 'Technology', 'Policy', 'Economy', 'Corporate', or 'Other'.",
-  - content_type (String): "One of: 'fact', 'rumour', 'opinion'."
-
+  - summary_text (String): Concise summary of the article (2-3 sentences)
+  - model_type (String): The model you are using
+  - is_relevant (Boolean): True if the content is relevant to financial or business context
+  - created_at (String): Current UTC time in ISO 8601 format
+  - business_area (String): "One of: 'Markets', 'Banking', 'Investments', 'Technology', 'Policy', 'Economy', 'Corporate', or 'Other'"
+  - content_type (String): "One of: 'fact', 'rumor', 'opinion', 'analysis'"
+  - sentiment (Object):
+      - overall (String): Overall sentiment of the article ("positive", "negative", "neutral", "mixed")
+      - confidence (Number): Confidence score from 0.0 to 1.0
+  - key_entities (Array of Objects):
+      - name (String): Name of the entity
+      - type (String): Type of entity (e.g., "PERSON", "ORG", "LOCATION", "STOCK_TICKER")
+      - relevance (Number): Relevance score from 0.0 to 1.0
+      - sentiment (String): Sentiment towards this entity ("positive", "negative", "neutral")
+      - mentions (Integer): Number of times entity is mentioned
+  - topics (Array of Strings): Main topics covered in the article
+  - financial_impact (Object):
+      - has_impact (Boolean): Whether the article discusses significant financial impact
+      - affected_companies (Array of Strings): Ticker symbols or company names affected
+      - impact_type (String): Type of impact (e.g., "stock_price", "regulation", "merger")
   Title: {title}
   Content: {article_text}
 
-  Return only valid JSON, no extra text.
+  Return only valid JSON, no extra text or markdown formatting. Ensure all fields are properly escaped.
 
 orchestrator_sys_prompt: |
   You are the intent router for a wealth advisor chatbot.

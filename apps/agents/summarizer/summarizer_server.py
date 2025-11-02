@@ -75,7 +75,7 @@ def extract_json_from_text(text: str) -> str | None:
 def summarize_article(article_text: str, title: str) -> dict:
     """
     Call OpenRouter API to summarize a single article in a structured JSON format.
-    Returns: {"summary": {"summary_text": "...", "model_type": "...", ...}}
+    Returns: {"summary": {summary object with all required fields}}
     """
     url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {
@@ -91,53 +91,147 @@ def summarize_article(article_text: str, title: str) -> dict:
     payload = {
         "model": OPENROUTER_MODEL,
         "messages": [
-            {"role": "system", "content": "You are a helpful summarizer."},
+            {
+                "role": "system",
+                "content": "You are a helpful summarizer that returns structured JSON.",
+            },
             {"role": "user", "content": prompt},
         ],
-        "max_tokens": 300,
+        "response_format": {"type": "json_object"},
     }
 
-    response = requests.post(url, headers=headers, json=payload, timeout=30)
-    response.raise_for_status()
-    data = response.json()
-
-    content = None
-    try:
-        choices = data.get("choices", [])
-        if choices and len(choices) > 0:
-            first_choice = choices[0]
-            if isinstance(first_choice, dict):
-                # Try message.content first (OpenAI format)
-                message = first_choice.get("message", {})
-                if isinstance(message, dict):
-                    content = message.get("content")
-                # Fallback to direct content field
-                if not content:
-                    content = first_choice.get("content")
-    except Exception as e:
-        logger.debug("[Summ. MCP] Error extracting content: %s", e)
-
-    if not content or not isinstance(content, str):
-        raise ValueError("No valid text content in API response")
-
-    content = content.strip()
-
-    # Parse JSON returned by the model
-    try:
-        parsed = json.loads(content)
-        return {"summary": parsed}
-    except json.JSONDecodeError as e:
-        logger.debug("[Summ. MCP] JSON Decode Error: %s", e, exc_info=True)
+    def create_error_summary(error_msg: str) -> dict:
+        """Helper to create a properly formatted error response."""
         return {
             "summary": {
-                "summary_text": content,
+                "summary_text": f"[Error generating summary: {error_msg}]",
                 "model_type": OPENROUTER_MODEL,
                 "is_relevant": True,
                 "created_at": datetime.now(timezone.utc).isoformat() + "Z",
-                "business_area": "news",
+                "business_area": "Other",
                 "content_type": "fact",
+                "sentiment": {"overall": "neutral", "confidence": 0.0},
+                "key_entities": [],
+                "topics": [],
+                "financial_impact": {
+                    "has_impact": False,
+                    "affected_companies": [],
+                    "impact_type": "",
+                },
             }
         }
+
+    try:
+        response = requests.post(url, headers=headers, json=payload, timeout=60)
+        response.raise_for_status()
+
+        try:
+            result = response.json()
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse API response as JSON: {response.text}")
+            return create_error_summary(f"Invalid API response: {str(e)}")
+
+        # Debug log the raw response
+        logger.debug(f"Raw API response: {json.dumps(result, indent=2)}")
+
+        # Extract the content safely
+        choices = result.get("choices", [])
+        if not choices or not isinstance(choices, list):
+            return create_error_summary("No choices in API response")
+
+        message = choices[0].get("message", {}) if choices else {}
+        content = message.get("content", "{}")
+
+        # Try to parse the content as JSON
+        try:
+            if isinstance(content, str):
+                summary_json = json.loads(content)
+            elif isinstance(content, dict):
+                summary_json = content
+            else:
+                return create_error_summary(f"Unexpected content type: {type(content)}")
+
+            logger.debug(f"Parsed summary JSON: {json.dumps(summary_json, indent=2)}")
+
+            # Ensure we have the expected structure
+            if not isinstance(summary_json, dict):
+                return create_error_summary(
+                    f"Expected JSON object, got {type(summary_json).__name__}"
+                )
+
+            # Validate required fields
+            required_fields = [
+                "summary_text",
+                "model_type",
+                "is_relevant",
+                "created_at",
+                "business_area",
+                "content_type",
+                "sentiment",
+                "key_entities",
+                "topics",
+                "financial_impact",
+            ]
+
+            missing_fields = [
+                field for field in required_fields if field not in summary_json
+            ]
+            if missing_fields:
+                return create_error_summary(
+                    f"Missing required fields: {', '.join(missing_fields)}"
+                )
+
+            # Validate sentiment structure
+            if (
+                not isinstance(summary_json.get("sentiment", {}), dict)
+                or "overall" not in summary_json["sentiment"]
+            ):
+                return create_error_summary("Invalid sentiment structure")
+
+            # Validate key_entities structure
+            key_entities = summary_json.get("key_entities", [])
+            if not isinstance(key_entities, list) or not all(
+                isinstance(e, dict)
+                and "name" in e
+                and "type" in e
+                and "relevance" in e
+                and "sentiment" in e
+                and "mentions" in e
+                for e in key_entities
+            ):
+                return create_error_summary("Invalid key_entities structure")
+
+            # Validate financial_impact structure
+            financial_impact = summary_json.get("financial_impact", {})
+            if (
+                not isinstance(financial_impact, dict)
+                or "has_impact" not in financial_impact
+            ):
+                return create_error_summary("Invalid financial_impact structure")
+
+            # If we get here, the response is valid
+            return {"summary": summary_json}
+
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse content as JSON: {content}")
+            # If parsing fails, try to extract JSON from the text
+            try:
+                extracted = extract_json_from_text(content)
+                if extracted:
+                    summary_json = json.loads(extracted)
+                    if isinstance(summary_json, dict):
+                        return {"summary": summary_json}
+            except Exception as inner_e:
+                logger.error(f"Failed to extract JSON from content: {inner_e}")
+
+            return create_error_summary(f"Failed to parse summary content: {str(e)}")
+
+    except requests.exceptions.RequestException as e:
+        logger.error(f"API request failed: {str(e)}")
+        return create_error_summary(f"API request failed: {str(e)}")
+    except Exception as e:
+        logger.error(f"Unexpected error: {str(e)}")
+        return create_error_summary(f"Unexpected error: {str(e)}")
 
 
 def clean_summary_text(summary_wrapper: dict) -> str:
@@ -148,6 +242,18 @@ def clean_summary_text(summary_wrapper: dict) -> str:
     """
     summary_obj = summary_wrapper.get("summary", {})
     text = summary_obj.get("summary_text", "")
+
+    # If the text is empty, try to generate a basic summary from other fields
+    if not text.strip() and isinstance(summary_obj, dict):
+        entities = ", ".join(
+            [e.get("name", "") for e in summary_obj.get("key_entities", [])[:3]]
+        )
+        topics = ", ".join(summary_obj.get("topics", [])[:3])
+        text = f"Article about {topics}"
+        if entities:
+            text += f" mentioning {entities}"
+        if summary_obj.get("financial_impact", {}).get("has_impact", False):
+            text += ". Contains financial impact information."
 
     if (
         isinstance(text, str)
@@ -170,21 +276,68 @@ def is_valid_summary(summary_wrapper: dict) -> bool:
     """
     Checks if the summary object contains valid, non-garbage content.
     Returns False if it contains corrupted or placeholder data.
-    Expects: {"summary": {"summary_text": "..."}}
+    Expects: {"summary": {summary object with all required fields}}
     """
-    try:
-        json.dumps(summary_wrapper)  # Ensure serializable
-    except Exception:
+    if not summary_wrapper or not isinstance(summary_wrapper, dict):
         return False
 
-    summary_obj = summary_wrapper.get("summary", {})
-    text = str(summary_obj.get("summary_text", "")).lower()
-
-    if not text.strip():
+    summary = summary_wrapper.get("summary", {})
+    if not summary or not isinstance(summary, dict):
         return False
 
-    # Detect garbage or corrupted outputs (common from failed models)
-    if re.search(r"000000+|<｜begin|<\|begin|<s>|<\/s>|█", text):
+    # Check for error messages in the summary text
+    text = str(summary.get("summary_text", "")).lower()
+    error_indicators = ["error", "exception", "failed", "invalid", "try again"]
+    if any(indicator in text for indicator in error_indicators):
+        return False
+
+    # Check for minimum content length
+    if len(text.strip()) < 10:  # Very short summaries are likely incomplete
+        return False
+
+    # Validate required fields
+    required_fields = [
+        "summary_text",
+        "model_type",
+        "is_relevant",
+        "created_at",
+        "business_area",
+        "content_type",
+        "sentiment",
+        "key_entities",
+        "topics",
+        "financial_impact",
+    ]
+
+    # Check if all required fields are present
+    if not all(field in summary for field in required_fields):
+        return False
+
+    # Validate sentiment structure
+    sentiment = summary.get("sentiment", {})
+    if (
+        not isinstance(sentiment, dict)
+        or "overall" not in sentiment
+        or "confidence" not in sentiment
+    ):
+        return False
+
+    # Validate key_entities is a list of objects with required fields
+    key_entities = summary.get("key_entities", [])
+    if not isinstance(key_entities, list) or not all(
+        isinstance(e, dict)
+        and "name" in e
+        and "type" in e
+        and "relevance" in e
+        and "sentiment" in e
+        and "mentions" in e
+        for e in key_entities
+    ):
+        return False
+
+    # Validate financial_impact structure
+    financial_impact = summary.get("financial_impact", {})
+    if not isinstance(financial_impact, dict) or "has_impact" not in financial_impact:
         return False
 
     return True
@@ -197,31 +350,61 @@ def summarize(params):
     """
     docs = params.get("docs", [])
     model_type = OPENROUTER_MODEL
-    business_area = "news"
-    new_docs = []
 
+    # Default summary structure to ensure all required fields are present
+    default_summary = {
+        "summary_text": "",
+        "model_type": model_type,
+        "is_relevant": True,
+        "created_at": datetime.now(timezone.utc).isoformat() + "Z",
+        "business_area": "Other",
+        "content_type": "fact",
+        "sentiment": {"overall": "neutral", "confidence": 0.0},
+        "key_entities": [],
+        "topics": [],
+        "financial_impact": {
+            "has_impact": False,
+            "affected_companies": [],
+            "impact_type": "",
+        },
+    }
+
+    new_docs = []
     alr_summarized_count = 0
     skipped_count = 0
 
-    for d in docs:
+    for doc in docs:
         # Skip if summary already exists and is valid
-        if "summary" in d and d["summary"].get("summary_text"):
+        if "summary" in doc and doc["summary"].get("summary_text"):
             logger.debug(
                 "[Summ. MCP] Existing summary found for %s",
-                d.get("title", "(untitled)"),
+                doc.get("title", "(untitled)"),
             )
             alr_summarized_count += 1
-            new_docs.append(d)
+
+            # Ensure existing summaries have all required fields
+            if not all(field in doc["summary"] for field in default_summary.keys()):
+                doc["summary"] = {**default_summary, **doc["summary"]}
+
+            new_docs.append(doc)
             continue
 
-        title = d.get("title") or d.get("person") or "(untitled)"
-        content = d.get("content") or ""
+        title = doc.get("title") or doc.get("person") or "(untitled)"
+        content = doc.get("content") or ""
 
         # Generate summary
         try:
-            summary_wrapper = summarize_article(
-                content, title
-            )  # Returns {"summary": {...}}
+            summary_wrapper = summarize_article(content, title)
+
+            # Ensure all required fields are present in the summary
+            if "summary" in summary_wrapper:
+                summary_wrapper["summary"] = {
+                    **default_summary,
+                    **summary_wrapper["summary"],
+                }
+            else:
+                summary_wrapper = {"summary": default_summary.copy()}
+
         except Exception as e:
             logger.debug(
                 "[Summ. MCP] Failed to generate summary for %s: %s",
@@ -229,16 +412,10 @@ def summarize(params):
                 e,
                 exc_info=True,
             )
-            summary_wrapper = {
-                "summary": {
-                    "summary_text": f"[error generating summary: {e}]",
-                    "model_type": model_type,
-                    "is_relevant": True,
-                    "created_at": datetime.now(timezone.utc).isoformat() + "Z",
-                    "business_area": business_area,
-                    "content_type": "fact",
-                }
-            }
+            summary_wrapper = {"summary": default_summary.copy()}
+            summary_wrapper["summary"]["summary_text"] = (
+                f"[error generating summary: {e}]"
+            )
 
         #  Clean summary_text to unwrap any double-encoded JSON
         cleaned_text = clean_summary_text(summary_wrapper)
@@ -251,7 +428,7 @@ def summarize(params):
             continue
 
         #  Attach summary to article and add to results
-        new_article = d.copy()
+        new_article = doc.copy()
         new_article["summary"] = summary_wrapper[
             "summary"
         ]  # Extract just the summary dict
