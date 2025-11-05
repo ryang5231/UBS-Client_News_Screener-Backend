@@ -9,7 +9,7 @@ class HitlDecision(str, Enum):
 
 
 class Intent(str, Enum):
-    SMALL_TALK = "smallltalk"
+    SMALL_TALK = "smalltalk"
     FINANCIAL_LOOKUP = "financial_lookup"
     ADVISE = "advisory_query"
     NEWS_LOOKUP = "news_lookup"

@@ -56,7 +56,7 @@ class TestIntentEnum:
 
     def test_intent_values(self):
         """Test that Intent has correct values"""
-        assert Intent.SMALL_TALK == "smallltalk"  # Note: typo in original
+        assert Intent.SMALL_TALK == "smalltalk"
         assert Intent.FINANCIAL_LOOKUP == "financial_lookup"
         assert Intent.ADVISE == "advisory_query"
         assert Intent.NEWS_LOOKUP == "news_lookup"
