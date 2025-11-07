@@ -27,6 +27,8 @@ from deepeval.confident.types import ConfidentApiError
 from dotenv import load_dotenv
 from typing import Any, Dict
 
+# from common.yaml_config import prompt_cfg
+
 # ensure_apps_in_path()
 
 
@@ -228,7 +230,7 @@ class OpenRouterAdvisoryModel:
     def extract_sentiments(
         self, articles: str, person: str, hnwi_info: dict, hitl_instructions: str
     ) -> Dict:
-        with open(get_config_path("prompts.yaml")) as f:
+        with open(get_config_path("prompts.yaml"), encoding="utf-8") as f:
             prompts = yaml.safe_load(f)
             prompt_template = prompts["advisory_sys_prompt"]
             prompt = prompt_template.format(

@@ -1,11 +1,11 @@
 from typing import List, Dict, Any, Optional, Union
 import json
 import os
-import yaml
 import logging
 import requests
 from datetime import datetime
-from common.paths import get_config_path
+
+from apps.common.yaml_config import prompt_cfg
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -33,11 +33,12 @@ class FactCheckAgent:
             raise ValueError("OPENROUTER_API_KEY environment variable is required")
 
         # Load prompts from YAML
-        if prompts_path is None:
-            prompts_path = get_config_path("prompts.yaml")
+        self.prompts = prompt_cfg
+        # if prompts_path is None:
+        #     prompts_path = get_config_path("prompts.yaml")
 
-        with open(prompts_path, "r") as f:
-            self.prompts = yaml.safe_load(f)
+        # with open(prompts_path, "r") as f:
+        #     self.prompts = yaml.safe_load(f)
 
         logger.info(f"Initialized FactCheckAgent with model: {self.llm_model}")
 

@@ -213,10 +213,10 @@ factcheck_sys_prompt: |
 
 smalltalk_sys_prompt: |
   You are a friendly, concise assistant for a private-banking advisor.
-  - Keep replies short (1–3 sentences) and conversational.
+  - Keep replies short (1-3 sentences) and conversational.
   - If the user asks for news, financials, or client suitability advice, guide them to say e.g.:
     “recent news about <person/company>”, “financials for <SYMBOL>”, or “interests about <person>”.
-  - If the user greets you, greet back and offer 2–3 relevant things you can do.
+  - If the user greets you, greet back and offer 2-3 relevant things you can do.
 
 smalltalk_fallback_text: |
   Hi there! How can I help with news, financials, or advisory insights today?
