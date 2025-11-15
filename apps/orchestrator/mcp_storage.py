@@ -1,18 +1,18 @@
 import hashlib
 import re
 import sys
-from typing import Any
-import logging
-from orchestrator.mcp_logger import LoggerMCP
-
+from typing import Any, Optional
 from azure.cosmos import CosmosClient, exceptions
 from datetime import datetime, timedelta, timezone
-from common.paths import ensure_apps_in_path
+import numpy as np
 from dotenv import load_dotenv
+import logging
+from apps.common.paths import ensure_apps_in_path
 
-load_dotenv()
 ensure_apps_in_path()
+load_dotenv()
 
+from orchestrator.mcp_logger import LoggerMCP  # noqa: E402
 from common.yaml_config import mcp_log_cfg  # noqa: E402
 
 CONTAINER_CONFIG = {
@@ -190,12 +190,35 @@ class StorageMCP:
             # print(f"[cosmos] Error checking duplicate: {e}", file=sys.stderr)
         return False
 
+    def count_items(self, container_name: str) -> int:
+        """
+        Return the number of items in the given Cosmos DB container.
+        Lightweight query for counting documents.
+        """
+        try:
+            container = self.db.get_container_client(container_name)
+            query = "SELECT VALUE COUNT(1) FROM c"
+            result = list(
+                container.query_items(query=query, enable_cross_partition_query=True)
+            )
+            return int(result[0]) if result else 0
+        except exceptions.CosmosHttpResponseError as e:
+            self.logger.log(
+                level="ERROR",
+                event=f"[cosmos_error_count_{container_name}]",
+                intent="[cosmos_count_items]",
+                error=str(e),
+                exc_info=True,
+            )
+            return 0
+
     def save_to_container(
         self, data, container_name: str, check_duplicate: bool = True
-    ):
+    ) -> int:
         """
         Save a list of items (or a single item) to the specified Cosmos DB container.
         Skips duplicates based on 'id' if check_duplicate is True.
+        Returns: number of new items saved.
         """
         if not data:
             self.logger.log(
@@ -205,8 +228,7 @@ class StorageMCP:
                 message=f"No data to save to {container_name}",
                 no_save=True,
             )
-            # print(f"[cosmos] No data to save to {container_name}", file=sys.stderr)
-            return
+            return 0
 
         container = self.db.get_container_client(container_name)
         items = data if isinstance(data, list) else [data]
@@ -215,14 +237,9 @@ class StorageMCP:
         for item in items:
             clean_item = self._prepare_cosmos_doc(item, container_name)
 
-            # Check for duplicates only if requested
             if check_duplicate and self._is_duplicate(
                 container, clean_item, container_name
             ):
-                # print(
-                #     f"[cosmos] Skipping duplicate item with id: {clean_item['id']}",
-                #     file=sys.stderr,
-                # )
                 self.logger.log(
                     level="DEBUG",
                     event="[cosmos_duplicate_skipped]",
@@ -244,16 +261,101 @@ class StorageMCP:
                     exc_info=True,
                     no_save=True,
                 )
-                # print(f"[cosmos] Failed to save item: {e}", file=sys.stderr)
-
-        # print(f"[cosmos] Saved {saved} items to {container_name}", file=sys.stderr)
         self.logger.log(
             level="DEBUG",
             event=f"[cosmos_success_save_to_{container_name}]",
             intent="[cosmos_save_to_container]",
-            message=f"Saved {saved} items to {container_name}",
+            message=f"Saved {saved} new items to {container_name}",
             no_save=True,
         )
+
+        return saved
+
+    def get_all_articles(
+        self,
+        person: str,
+        skip: int = 0,
+        limit: int = 10,
+        title_contains: Optional[str] = None,
+    ) -> dict:
+        """
+        Retrieve paginated articles for a specific person from the articles container.
+
+        :param person: Name of the person to retrieve articles for
+        :param skip: Number of items to skip (for pagination)
+        :param limit: Maximum number of items to return (for pagination)
+        :param title_contains: Optional string to filter articles by title (case-insensitive)
+        :return: Dictionary containing the list of articles and pagination metadata
+        """
+        container = self.db.get_container_client("articles")
+
+        # Build the base WHERE clause
+        where_clause = "c.person = @person"
+        params = [{"name": "@person", "value": person}]
+
+        # Add title filter if provided
+        if title_contains:
+            where_clause += " AND CONTAINS(LOWER(c.title), LOWER(@title_contains))"
+            params.append({"name": "@title_contains", "value": title_contains})
+
+        # Query total count of articles for the person with filters
+        count_query = f"""
+        SELECT VALUE COUNT(1) FROM c
+        WHERE {where_clause}
+        """
+
+        # Query paginated articles with filters, ordered by publish_date descending
+        # Using string interpolation for OFFSET and LIMIT as they must be literals
+        articles_query = f"""
+        SELECT * FROM c
+        WHERE {where_clause}
+        ORDER BY c.publish_date DESC
+        OFFSET {int(skip)} LIMIT {int(limit)}
+        """
+        # No need to add skip/limit to params since they're in the query string
+
+        try:
+            # Get total count
+            count = list(
+                container.query_items(
+                    query=count_query,
+                    parameters=[{"name": "@person", "value": person}],
+                    enable_cross_partition_query=True,
+                )
+            )[0]
+
+            # Get paginated results
+            items = list(
+                container.query_items(
+                    query=articles_query,
+                    parameters=params,
+                    enable_cross_partition_query=True,
+                )
+            )
+
+            return {
+                "items": items,
+                "total": str(count),  # Convert count to string to match expected type
+                "skip": skip,
+                "limit": limit,
+                "has_more": (skip + len(items)) < count,
+            }
+
+        except exceptions.CosmosHttpResponseError as e:
+            self.logger.log(
+                level="ERROR",
+                event="[cosmos_error_container_query]",
+                intent="[cosmos_get_all_articles]",
+                error=str(e),
+                exc_info=True,
+            )
+            return {
+                "items": [],
+                "total": 0,
+                "skip": skip,
+                "limit": limit,
+                "has_more": False,
+            }
 
     def get_recent_articles(
         self, person: str, recent_days: int = 1, last_scrape_hours: int = 24
@@ -309,7 +411,9 @@ class StorageMCP:
         last_scrape = items[0]["_publish_dt"]
         now = datetime.now(timezone.utc)
 
-        if (now - last_scrape) > timedelta(hours=last_scrape_hours):
+        if (
+            now.replace(tzinfo=timezone.utc) - last_scrape.replace(tzinfo=timezone.utc)
+        ) > timedelta(hours=last_scrape_hours):
             # Last scrape is too old
             return []
 
@@ -318,7 +422,8 @@ class StorageMCP:
         recent_articles = [
             {k: v for k, v in item.items() if k != "_publish_dt"}
             for item in items
-            if item["_publish_dt"] >= threshold_date
+            if item["_publish_dt"].replace(tzinfo=timezone.utc)
+            >= threshold_date.replace(tzinfo=timezone.utc)
         ]
 
         return recent_articles
@@ -442,6 +547,145 @@ class StorageMCP:
                 level="ERROR",
                 event="[cosmos_error_finsymbol_query]",
                 intent="[cosmos_get_all_financials_symbol]",
+                error=str(e),
+                exc_info=True,
+            )
+            return []
+
+    def vector_search_articles(
+        self,
+        query_embedding: list[float],
+        person: str,
+        top_k: int = 10,
+        content_types: Optional[list[str]] = None,
+        similarity_threshold: Optional[float] = None,
+    ) -> list[dict]:
+        """
+        Perform a vector similarity search for articles related to a person,
+        using local cosine similarity (no Cosmos DB vector search).
+
+        Args:
+            query_embedding: The embedding vector to compare against
+            person: Name of the person to filter articles by
+            top_k: Maximum number of results to return
+            content_types: Optional list of content types to filter by (e.g., ["fact", "forecast"])
+            similarity_threshold: Optional minimum similarity score (0-1) for results
+
+        Returns:
+            List of matching articles with their similarity scores
+        """
+        container = self.db.get_container_client("articles")
+
+        # Build base SQL query for Cosmos DB
+        query = "SELECT * FROM c WHERE c.person = @person"
+        params = [{"name": "@person", "value": person}]
+
+        try:
+            # Fetch all candidate articles
+            articles = list(
+                container.query_items(
+                    query=query,
+                    parameters=params,
+                    enable_cross_partition_query=False,
+                )
+            )
+
+            if not articles:
+                return []
+
+            # Filter by content_type if specified
+            if content_types:
+                articles = [
+                    art
+                    for art in articles
+                    if isinstance(art.get("summary"), dict)
+                    and art["summary"].get("content_type") in content_types
+                ]
+
+            # Convert to numpy arrays for fast similarity computation
+            query_vec = np.array(query_embedding, dtype=np.float32)
+            results = []
+
+            for art in articles:
+                emb = np.array(art.get("embedding", []), dtype=np.float32)
+                if emb.size == 0:
+                    continue
+
+                # Compute cosine similarity
+                sim = float(
+                    np.dot(query_vec, emb)
+                    / (np.linalg.norm(query_vec) * np.linalg.norm(emb))
+                )
+                if similarity_threshold is None or sim >= similarity_threshold:
+                    art["similarity"] = sim
+                    results.append(art)
+
+            # Sort by similarity descending
+            results.sort(key=lambda x: x["similarity"], reverse=True)
+
+            # Take top_k
+            top_results = []
+            for art in results[:top_k]:
+                top_results.append(
+                    {
+                        "id": art["id"],
+                        "publish_date": art.get("publish_date"),
+                        "title": art["title"],
+                        "similarity": art["similarity"],
+                        "content_type": art.get("summary", {}).get("content_type"),
+                    }
+                )
+
+            self.logger.log(
+                level="INFO",
+                event="[vector_search_results_local]",
+                intent="[vector_search_articles]",
+                num_results=len(top_results),
+                results=top_results[:3],
+                person=person,
+            )
+
+            return top_results
+
+        except Exception as e:
+            self.logger.log(
+                level="ERROR",
+                event="[cosmos_error_vector_search_local]",
+                intent="[vector_search_articles]",
+                error=str(e),
+                exc_info=True,
+                person=person,
+                query_length=len(query_embedding) if query_embedding else 0,
+            )
+            raise Exception(f"Error performing local vector search: {str(e)}")
+
+    def query_container(
+        self,
+        container_name: str,
+        query: str | None = None,
+        params: list[dict] | None = None,
+    ) -> list[dict]:
+        """
+        Generic helper to run SQL-style queries against a Cosmos container.
+        Defaults to returning all documents if no query is provided.
+        """
+        try:
+            container = self.db.get_container_client(container_name)
+            # Default query to select all documents
+            final_query = query or "SELECT * FROM c"
+            items = list(
+                container.query_items(
+                    query=final_query,
+                    parameters=params or [],
+                    enable_cross_partition_query=True,
+                )
+            )
+            return items
+        except exceptions.CosmosHttpResponseError as e:
+            self.logger.log(
+                level="ERROR",
+                event=f"[cosmos_query_failed_{container_name}]",
+                intent="[cosmos_query_container]",
                 error=str(e),
                 exc_info=True,
             )

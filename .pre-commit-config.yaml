@@ -9,7 +9,7 @@ repos:
       - id: check-toml
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.5.7
+    rev: v0.12.9
     hooks:
       - id: ruff
         args: [--fix]           # auto-fixes where safe

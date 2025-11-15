@@ -1,4 +1,5 @@
 # cosmos_routes.py
+from typing import Optional
 from fastapi import APIRouter, HTTPException
 from apps.orchestrator.mcp_storage import StorageMCP
 import os
@@ -19,11 +20,31 @@ storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
 
 # Existing endpoints
 @router.get("/articles/{person}")
-def get_recent_articles(person: str):
-    articles = storage.get_recent_articles(person, recent_days=2, last_scrape_hours=24)
-    if not articles:
-        return {"message": f"No recent articles found for {person}"}
-    return {"articles": articles}
+def get_recent_articles(
+    person: str, skip: int = 0, limit: int = 10, search: Optional[str] = None
+):
+    """
+    Get paginated articles for a specific person, with optional title filtering.
+
+    - **person**: Name of the person to get articles for
+    - **skip**: Number of items to skip (for pagination)
+    - **limit**: Maximum number of items to return (default: 10, max: 100)
+    - **search**: Optional string to filter articles by title (case-insensitive)
+    """
+    # Validate limit to prevent excessive data retrieval
+    limit = max(1, min(100, limit))  # Ensure limit is between 1 and 100
+
+    result = storage.get_all_articles(
+        person=person, skip=skip, limit=limit, title_contains=search
+    )
+
+    return {
+        "total": result["total"],
+        "skip": result["skip"],
+        "limit": result["limit"],
+        "has_more": result["has_more"],
+        "items": result["items"],
+    }
 
 
 @router.post("/{container}")

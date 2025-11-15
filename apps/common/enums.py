@@ -28,6 +28,12 @@ class HitlRerunReason(str, Enum):
     NIL = ""
 
 
+class EvaluationMetric(str, Enum):
+    ADVISORY_COMPLETENESS = "advisory_completeness"
+    ADVISORY_CORRECTNESS = "advisory_correctness"
+    ANS_RELEVANCY = "answer_relevancy"
+
+
 # TODO: to replace
 class CosmosContainer(str, Enum):
     LOGS = "logs"

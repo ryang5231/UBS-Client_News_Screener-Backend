@@ -15,7 +15,7 @@ class LLMError(Exception): ...
 class OpenRouterLLM:
     def __init__(self, cfg: Dict[str, Any]):
         self.base = cfg.get("base_url", "https://openrouter.ai/api/v1")
-        self.model = cfg.get("model", "deepseek/deepseek-chat-v3.1:free")
+        self.model = cfg.get("model", "deepseek/deepseek-chat-v3.1")
         self.temperature = cfg.get("temperature", 0)
         self.max_output_tokens = cfg.get("max_output_tokens", 512)
         self.timeout = cfg.get("timeout_sec", 30)
