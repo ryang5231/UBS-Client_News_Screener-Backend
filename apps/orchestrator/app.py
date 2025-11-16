@@ -20,7 +20,7 @@ from orchestrator.mcp_storage import StorageMCP
 from orchestrator.mcp_factcheck import FactCheckAgent
 from orchestrator.session_store import SessionStore, build_store
 from orchestrator.mcp_embedder import embed as mcp_embed
-from apps.common.enums import HitlDecision, Intent, HitlRerunReason
+from apps.common.enums import HitlDecision, Intent, HitlRerunReason, Node
 from apps.common.paths import ensure_apps_in_path, get_config_path, get_apps_dir
 
 ensure_apps_in_path()
@@ -730,6 +730,9 @@ class Orchestrator:
                 session_id=self._session_id or "default",
                 intent=state.intent.value,
             )
+        return state
+
+    def _n_overview(self, state: GraphState) -> GraphState:
         return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
@@ -1590,6 +1593,23 @@ class Orchestrator:
         )
         return state
 
+    def _decide_pathing(self, state: GraphState) -> str:
+        if state.intent == Intent.OVERVIEW:
+            return "overview"
+        if state.intent == Intent.HITL:
+            return "hitl"
+        return "normal_route"
+
+    def _decide_hitl(self, state: GraphState) -> str:
+        return "test"
+
+    def _terminate_at_retrieve(self, state: GraphState) -> bool:
+        retrieve_only_intents = {Intent.NEWS_LOOKUP, Intent.FINANCIAL_LOOKUP}
+        return True if state.intent in retrieve_only_intents else False
+
+    def _terminate_at_summarize(self, state: GraphState) -> bool:
+        return True if state.intent == Intent.SUMMARIZE else False
+
     # --------------------------
     # Public API
     # --------------------------
@@ -1604,22 +1624,38 @@ class Orchestrator:
 
     def _build_graph(self):
         g = StateGraph(GraphState)
-        g.add_node("route", self._n_route)
-        g.add_node("clarify_entity", self._n_clarify_entity)
-        g.add_node("retrieve", self._n_retrieve)
-        g.add_node("summarize", self._n_summarize)
-        g.add_node("advisory", self._n_advisory)
-        g.add_node("hitl", self._n_hitl)
-        g.add_node("render", self._n_render)
+        g.add_node(Node.ROUTE.value, self._n_route)
+        g.add_node(Node.CLARIFY.value, self._n_clarify_entity)
+        g.add_node(Node.OVERVIEW.value, self._n_overview)
+        g.add_node(Node.RETRIEVE.value, self._n_retrieve)
+        g.add_node(Node.SUMMARIZE.value, self._n_summarize)
+        g.add_node(Node.ADVISORY.value, self._n_advisory)
+        g.add_node(Node.HITL.value, self._n_hitl)
+        g.add_node(Node.RENDER.value, self._n_render)
 
-        g.add_edge("route", "clarify_entity")
-        g.add_edge("clarify_entity", "retrieve")
-        g.add_edge("retrieve", "summarize")
-        g.add_edge("summarize", "advisory")
-        g.add_edge("advisory", "hitl")
-        g.add_edge("hitl", "render")
-        g.set_entry_point("route")
-        g.set_finish_point("render")
+        g.add_conditional_edges(
+            Node.ROUTE.value,
+            self._decide_pathing,
+            {
+                "normal_route": Node.CLARIFY.value,
+                "overview": Node.OVERVIEW.value,
+                "hitl": Node.HITL.value,
+            },
+        )
+        g.add_conditional_edges(
+            Node.CLARIFY.value,  # current node
+            self._terminate_at_retrieve,  # routing function
+            {True: Node.RENDER.value, False: Node.RETRIEVE.value},
+        )
+        g.add_conditional_edges(
+            Node.SUMMARIZE.value,  # current node
+            self._terminate_at_summarize,  # routing function
+            {True: Node.RENDER.value, False: Node.ADVISORY.value},
+        )
+        g.add_edge(Node.ADVISORY.value, Node.HITL.value)
+        g.add_edge(Node.HITL.value, Node.RENDER.value)
+        g.set_entry_point(Node.ROUTE.value)
+        g.set_finish_point(Node.RENDER.value)
         return g.compile()
 
     def start(self):
