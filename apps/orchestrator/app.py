@@ -733,6 +733,21 @@ class Orchestrator:
         return state
 
     def _n_overview(self, state: GraphState) -> GraphState:
+        if state.intent != Intent.OVERVIEW:
+            self.logger.log(
+                level="INFO",
+                event="overview_invalid_intent",
+                message="completely unintended behaviour",
+                session_id=self._session_id or "default",
+                intent=state.intent.value,
+            )
+        else:
+            self.logger.log(
+                level="INFO",
+                event="overview_init",
+                session_id=self._session_id or "default",
+                intent=state.intent.value,
+            )
         return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
@@ -1601,7 +1616,7 @@ class Orchestrator:
         return "normal_route"
 
     def _decide_hitl(self, state: GraphState) -> str:
-        return "test"
+        return "render"
 
     def _terminate_at_retrieve(self, state: GraphState) -> bool:
         retrieve_only_intents = {Intent.NEWS_LOOKUP, Intent.FINANCIAL_LOOKUP}
@@ -1633,6 +1648,8 @@ class Orchestrator:
         g.add_node(Node.HITL.value, self._n_hitl)
         g.add_node(Node.RENDER.value, self._n_render)
 
+        g.set_entry_point(Node.ROUTE.value)
+        g.set_finish_point(Node.RENDER.value)
         g.add_conditional_edges(
             Node.ROUTE.value,
             self._decide_pathing,
@@ -1642,6 +1659,7 @@ class Orchestrator:
                 "hitl": Node.HITL.value,
             },
         )
+        g.add_edge(Node.OVERVIEW.value, Node.RENDER.value)
         g.add_conditional_edges(
             Node.CLARIFY.value,  # current node
             self._terminate_at_retrieve,  # routing function
@@ -1653,9 +1671,17 @@ class Orchestrator:
             {True: Node.RENDER.value, False: Node.ADVISORY.value},
         )
         g.add_edge(Node.ADVISORY.value, Node.HITL.value)
-        g.add_edge(Node.HITL.value, Node.RENDER.value)
-        g.set_entry_point(Node.ROUTE.value)
-        g.set_finish_point(Node.RENDER.value)
+        g.add_conditional_edges(
+            Node.HITL.value,
+            self._decide_hitl,
+            {
+                "rerun_retriever": Node.RETRIEVE.value,
+                "rerun_summarizer": Node.SUMMARIZE.value,
+                "rerun_advisory": Node.ADVISORY.value,
+                "render": Node.RENDER.value,
+            },
+        )
+
         return g.compile()
 
     def start(self):
