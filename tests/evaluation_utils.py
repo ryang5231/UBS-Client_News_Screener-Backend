@@ -2,7 +2,7 @@ import os
 import requests
 import time
 import yaml
-
+from dotenv import load_dotenv
 
 from apps.common.enums import EvaluationMetric
 from apps.common.yaml_config import metrics_cfg
@@ -12,6 +12,10 @@ from deepeval.models import LiteLLMModel
 from deepeval.test_case import LLMTestCaseParams
 from deepeval.tracing import observe, update_current_trace
 from typing import List
+
+load_dotenv()
+
+openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
 
 
 @observe(
@@ -117,6 +121,8 @@ class EvaluationConfig:
             return LiteLLMModel(
                 model=model_config["model_name"],
                 temperature=model_config["temperature"],
+                api_key=openrouter_api_key,  # Add this line
+                api_base="https://openrouter.ai/api/v1",
                 generation_kwargs={
                     "max_tokens": model_config["extra_body"]["max_tokens"],
                     "include_reasoning": model_config["extra_body"][

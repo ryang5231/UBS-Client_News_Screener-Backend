@@ -52,13 +52,14 @@ updated_dataset.pull(alias=dataset_alias)
 updated_goldens = updated_dataset.goldens
 
 for golden in updated_goldens:
-    updated_dataset.add_test_case(
-        LLMTestCase(
-            input=golden.input,
-            expected_output=golden.expected_output,
-            actual_output=golden.actual_output,
+    if golden.expected_output:
+        updated_dataset.add_test_case(
+            LLMTestCase(
+                input=golden.input,
+                expected_output=golden.expected_output,
+                actual_output=golden.actual_output,
+            )
         )
-    )
 
 
 # @pytest.mark.parametrize("test_case", updated_dataset)
