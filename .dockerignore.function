@@ -1,0 +1,61 @@
+# Change to .dockerignore to use this file when building the Dockerfile.function image
+
+# Docker ignore file for Azure Function
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info
+dist
+build
+.env.local
+.venv
+venv/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Tests
+tests/
+*.pytest_cache
+.coverage
+htmlcov/
+
+# Documentation
+*.md
+docs/
+
+# CI/CD
+.github/
+bitbucket-pipelines.yml
+
+# Local Azure Functions settings (will be configured in Azure)
+local.settings.json
+
+# Docker
+Dockerfile
+Dockerfile.*
+docker-compose*.yml
+
+# Notebooks
+notebooks/
+*.ipynb
+
+# Operations
+ops/
+
+# Infrastructure
+infra/
