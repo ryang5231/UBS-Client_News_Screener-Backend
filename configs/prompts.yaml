@@ -108,6 +108,13 @@ orchestrator_sys_prompt: |
   The queried subject can either be an "entity": referring to a high net worth individual or established company,
   or a "symbol": to a stock ticker or trading symbol used to identify a publicly listed company (e.g., “AAPL” for Apple Inc., “TSLA” for Tesla).
 
+  You are provided the following context from the previous output, ignore if empty:
+  "previous_intent": {prev_intent}
+  "previous_needs_clarification": {clarification}
+  "previous_multiple_entities": {multi_entities}
+  "time_window": {time_window}
+  "previous_entity": {prev_entity}
+
   Return VALID JSON ONLY in the following format:
   {{
     "intent": "news_lookup|financial_lookup|advisory_query|summarize|overview|smalltalk",

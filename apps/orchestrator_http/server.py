@@ -31,6 +31,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Set-Cookie"],
 )
 print(f"[INFO] Project root: {PROJECT_ROOT}")
 print(f"[INFO] Config directory: {CONFIG_DIR}")
@@ -57,6 +58,11 @@ session_manager = get_session_manager(session_ttl_seconds=3600)
 
 class ChatIn(BaseModel):
     text: str
+    session_id: Optional[str] = None
+
+
+class WelcomeIn(BaseModel):
+    session_id: Optional[str] = None
 
 
 @app.get("/health")
@@ -102,16 +108,23 @@ def delete_session(response: Response, session_id: Optional[str] = Cookie(None))
 
 
 @app.post("/welcome")
-def welcome(response: Response, session_id: Optional[str] = Cookie(None)):
+def welcome(
+    inp: Optional[WelcomeIn] = None,
+    response: Response = None,
+    cookie_session_id: Optional[str] = Cookie(None, alias="session_id"),
+):
+    session_id = (inp.session_id if inp else None) or cookie_session_id
+
     if not session_id or not session_manager.session_exists(session_id):
         session_id = session_manager.create_session()
         response.set_cookie(
             key="session_id",
             value=session_id,
             httponly=True,
-            secure=False,
-            samesite="lax",
+            secure=True,
+            samesite="none",
             max_age=3600,
+            domain=None,
         )
 
     result = orch.welcome(session_id=session_id)
@@ -125,17 +138,26 @@ def welcome(response: Response, session_id: Optional[str] = Cookie(None)):
 
 
 @app.post("/chat")
-def chat(inp: ChatIn, response: Response, session_id: Optional[str] = Cookie(None)):
+def chat(
+    inp: ChatIn,
+    response: Response,
+    cookie_session_id: Optional[str] = Cookie(None, alias="session_id"),
+):
+    session_id = inp.session_id or cookie_session_id
+
     if not session_id or not session_manager.session_exists(session_id):
         session_id = session_manager.create_session()
         response.set_cookie(
             key="session_id",
             value=session_id,
             httponly=True,
-            secure=False,
-            samesite="lax",
+            secure=True,
+            samesite="none",
             max_age=3600,
+            domain=None,
         )
+    else:
+        print(f"🔍 REUSING existing session: {session_id}")
 
     session_manager.add_message(session_id=session_id, role="user", content=inp.text)
     result = (

@@ -90,6 +90,8 @@ class LoggerMCP:
         # Print to console
         parts = [event]
 
+        if session_id:
+            parts.append(session_id[:10])
         if message:
             parts.append(message)
         parts.append(
