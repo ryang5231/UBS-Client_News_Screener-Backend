@@ -1,11 +1,16 @@
 from typing import List, Dict, Any, Optional, Union
 import json
 import os
-import logging
 import requests
 from datetime import datetime
+from dotenv import load_dotenv
+import logging
+from apps.common.paths import ensure_apps_in_path
 
-from apps.common.yaml_config import prompt_cfg
+ensure_apps_in_path()
+load_dotenv()
+
+from common.yaml_config import prompt_cfg  # noqa: E402
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -34,11 +39,19 @@ class FactCheckAgent:
 
         # Load prompts from YAML
         self.prompts = prompt_cfg
-        # if prompts_path is None:
-        #     prompts_path = get_config_path("prompts.yaml")
+        # log_cfg = mcp_log_cfg.get("mcp_factcheck", {})
 
-        # with open(prompts_path, "r") as f:
-        #     self.prompts = yaml.safe_load(f)
+        # level_str = log_cfg.get("level").upper() or "INFO"
+        # logging_level = getattr(logging, level_str, logging.INFO)
+        # ignored_loggers = log_cfg.get("ignored_loggers") or []
+        # log_container = log_cfg.get("azure_container") or "logs"
+
+        # self.logger = LoggerMCP(
+        #     storage=None,
+        #     container=log_container,
+        #     level=logging_level,
+        #     ignored_loggers=ignored_loggers,
+        # )
 
         logger.info(f"Initialized FactCheckAgent with model: {self.llm_model}")
 

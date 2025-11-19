@@ -119,7 +119,7 @@ class MCPProcess:
             level="DEBUG",
             event=f"mcp_client_{self.name}_send",
             intent="mcp_rpc",
-            message=f"MCPProcess.rpc SENDING to {self.name}: {payload}",
+            message=f"MCPProcess.rpc SENDING to {self.name}: {payload[:200]}...",
             entity=None,
         )
 
@@ -130,11 +130,12 @@ class MCPProcess:
 
             # Read single line JSON response
             line = self.p.stdout.readline()
+            # log_line = truncate_strings(line, limit=50)
             self.logger.log(
                 level="DEBUG",
                 event=f"mcp_client_{self.name}_output",
                 intent="mcp_rpc",
-                message=f"MCPProcess.rpc RAW STDOUT from {self.name}: {line!r}",
+                message=f"MCPProcess.rpc RAW STDOUT from {self.name}: {line[:200]}...",
                 entity=None,
             )
 
@@ -293,11 +294,13 @@ class MCPRegistry:
         if name not in self.procs:
             raise MCPToolError(f"unknown MCP server '{name}'")
 
+        shortened_params = json.dumps(params)[:200]
+
         self.logger.log(
             level="DEBUG",
             event=f"mcp_{name}_call_{method}",
             intent="mcp_reg",
-            message=f"MCPRegistry.call -> {name}.{method} params={params}",
+            message=f"MCPRegistry.call -> {name}.{method} params={shortened_params}",
             entity=None,
         )
         return self.procs[name].rpc(method, params, timeout)

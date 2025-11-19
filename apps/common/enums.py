@@ -10,10 +10,11 @@ class HitlDecision(str, Enum):
 
 class Intent(str, Enum):
     SMALL_TALK = "smalltalk"
-    FINANCIAL_LOOKUP = "financial_lookup"
-    ADVISE = "advisory_query"
     NEWS_LOOKUP = "news_lookup"
+    FINANCIAL_LOOKUP = "financial_lookup"
+    OVERVIEW = "overview"
     SUMMARIZE = "summarize"
+    ADVISE = "advisory_query"
     HITL = "hitl"
     NIL = ""
 
@@ -32,6 +33,17 @@ class EvaluationMetric(str, Enum):
     ADVISORY_COMPLETENESS = "advisory_completeness"
     ADVISORY_CORRECTNESS = "advisory_correctness"
     ANS_RELEVANCY = "answer_relevancy"
+
+
+class Node(str, Enum):
+    ROUTE = "route"
+    CLARIFY = "clarify_entity"
+    OVERVIEW = "overview"
+    RETRIEVE = "retrieve"
+    SUMMARIZE = "summarize"
+    ADVISORY = "advisory"
+    HITL = "hitl"
+    RENDER = "render"
 
 
 # TODO: to replace

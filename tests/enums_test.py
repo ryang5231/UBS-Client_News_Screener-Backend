@@ -81,7 +81,7 @@ class TestIntentEnum:
     def test_intent_count(self):
         """Test that we have all expected intents"""
         intents = list(Intent)
-        assert len(intents) == 7  # 6 intents + NIL
+        assert len(intents) == 8  # 7 intents + NIL
 
     def test_intent_by_name(self):
         """Test accessing intents by name"""
