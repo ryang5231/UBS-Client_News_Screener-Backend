@@ -552,6 +552,24 @@ class StorageMCP:
             )
             return []
 
+    def get_all_saved_advice(self, sid: str) -> list[dict]:
+        container = self.db.get_container_client("insights")
+        query = """
+        SELECT *
+        FROM c
+        WHERE c.session_id = @sid
+        """
+        params = [{"name": "@sid", "value": sid}]
+        try:
+            result = list(
+                container.query_items(
+                    query=query, parameters=params, enable_cross_partition_query=True
+                )
+            )
+        except exceptions.CosmosHttpResponseError as e:
+            print(f"[cosmos] Error finding advice: {e}", file=sys.stderr)
+        return result
+
     def vector_search_articles(
         self,
         query_embedding: list[float],

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional, Union
 from datetime import datetime, timezone
 import re
+import copy
 import yaml
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
@@ -109,6 +110,114 @@ def _needs_clarification(state: GraphState) -> bool:
     return bool(state.meta.get("needs_clarification"))
 
 
+def clean_source(src):
+    """Normalize each source entry to a printable string."""
+    # src_string = ""
+    # if isinstance(src, list):
+    #     for s in src:
+    #         src_string += " - " + str(s) + "\n"
+    return re.sub(r"\[|\]", "", src)
+
+
+def parse_advice(
+    full_advice: dict, verbose: bool = True, entity_idx: int = -1
+) -> list[str]:
+    result = []
+    entity_name = full_advice.get("hnwi_name", "")
+    advice_info = full_advice.get("advice", {})
+    if verbose and entity_idx != -1:
+        result.append(str(entity_idx) + ". " + entity_name.title())
+
+    for header_class, header_info in advice_info.items():
+        if not hasattr(header_info, "items"):
+            continue
+
+        # financial profile, associations, risk assessment
+        header_name = header_class.replace("_", " ").title()
+        result.append(f"• {header_name}")
+
+        # net worth, portfolio, companies_brands, individuals, illegal_activity_risk,...
+        for subkey, subdata in header_info.items():
+            display_key = subkey.replace("_", " ").title()
+
+            # Case 1: { "value": "...", "sources": [...] }
+            if isinstance(subdata, dict) and "value" in subdata:
+                result.append(f"    ◦ {display_key}: {subdata['value']}")
+                if (
+                    "sources" in subdata
+                    and verbose
+                    and "Information not provided in sources" not in subdata["value"]
+                ):
+                    result.append("      Sources:")
+                    if isinstance(subdata["sources"][0], list):
+                        for src in subdata["sources"]:
+                            result.extend(f"       - {clean_source(s)}" for s in src)
+                    elif isinstance(subdata["sources"][0], str):
+                        result.extend(
+                            f"       - {clean_source(s)}" for s in subdata["sources"]
+                        )
+
+            elif isinstance(subdata, dict):
+                result.append(f"    ◦ {display_key}: {subdata['rating']}/10")
+                if "justification" in subdata and verbose:
+                    justifications = ["      Justification:"]
+                    for j in subdata["justification"]:
+                        if isinstance(j, str):
+                            justifications.append(f"      - {j}")
+                        elif isinstance(j, list):
+                            for ls in j:
+                                justifications.extend(f"      - {ele}" for ele in ls)
+                    result.extend(justifications)
+                    # for ls in j:
+                    #     if isinstance(ls, list):
+
+                    #     elif isinstance(ls, str):
+                    #         justifications.extend(f"      - {ls}")
+                    # cleaned_just = list(dict.fromkeys(justifications).keys())
+                    # result.extend(cleaned_just)
+
+            elif isinstance(subdata, list):
+                if (subkey == "sources" or subkey == "justification") and verbose:
+                    sources = [f"      {display_key}:"]
+                    if isinstance(subdata[0], list):
+                        for ls in subdata:
+                            sources.extend(f"      - {ele}" for ele in ls)
+                        # remove duplicates
+                        cleaned_sources = list(dict.fromkeys(sources).keys())
+                        result.extend(cleaned_sources)
+                    elif isinstance(subdata[0], str):
+                        for s in subdata:
+                            sources.append(f"      - {clean_source(s)}")
+                        result.extend(sources)
+                else:
+                    result.append(f"    ◦ {display_key}:")
+                    result.extend(f"      - {ele}" for ele in subdata)
+
+            elif isinstance(subdata, int):
+                result.append(f"    ◦ {display_key}: {str(subdata)}/10")
+
+            # # Case 2: ratings (illegal_activity_risk & reputational_risk)
+            # elif isinstance(data, dict) and "rating" in data:
+            #     result.append(f"    ◦ *{display_key}* Rating: {data['rating']}/10")
+
+            #     if "justification" in data and verbose:
+            #         result.append("        Justification:")
+            #         for j in data["justification"]:
+            #             result.append(f"            - {clean_source(j)}")
+
+            # Case 3: lists (companies, controversies, etc.)
+            # elif isinstance(data, list):
+            #     result.append(f"    ◦ {display_key}:")
+            #     for item in data:
+            #         result.append(f"        - {item}")
+
+            # # Case 4: simple values (strings/ints)
+            # elif isinstance(data, (str, int)):
+            #     result.append(f"    ◦ {display_key}: {data}")
+
+    return result
+
+
 def render_chat(result: dict) -> str:
     intent = result.get("intent", Intent.NIL)
     entity = result.get("entity") or "the subject"
@@ -117,6 +226,7 @@ def render_chat(result: dict) -> str:
     signals = result.get("signals", {})
     confidence = result.get("confidence", None)
     since_days = result.get("since_days", 7)
+    all_advice = result.get("all_advice", [])
 
     if intent == Intent.FINANCIAL_LOOKUP:
         fin = result.get("fin_info") or {}
@@ -156,10 +266,18 @@ def render_chat(result: dict) -> str:
         elif hitl_decision == HitlDecision.RERUN:
             return f"Noted, advice generation for {entity.title()} has been rerun with your updated parameters..."
 
+    lines = []
+    if intent == Intent.OVERVIEW:
+        lines += [
+            "**Summary of all advice generated so far**:",
+            "",
+        ]
+        for i, advice in enumerate(all_advice, start=1):
+            lines.extend(parse_advice(advice, verbose=False, entity_idx=i))
+        return "\n".join(lines)
+
     if not entity or entity == "the subject":
         return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
-
-    lines = []
 
     # --- Advisory view: focus on interests first, avoid repeating full summary
     if intent == Intent.ADVISE:
@@ -168,29 +286,8 @@ def render_chat(result: dict) -> str:
                 f"**Advisor view for {entity.title()}** (last {since_days} days):",
                 "",
             ]
-            advice_info = signals.get("advice", {})
-            if isinstance(advice_info, dict):
-                lines.append("General Advice:")
-                for header_class, header_info in advice_info.items():
-                    if not hasattr(header_info, "items"):
-                        continue
-                    header_name = header_class.replace("_", " ").title()
-                    lines.append(f"• {header_name}")
-                    for key, data in header_info.items():
-                        display_key = key.replace("_", " ").title()
-                        if isinstance(data, dict) and "value" in data:
-                            lines.append(f"    ◦ {display_key}: {data['value']}")
-                            if "sources" in data and data["sources"]:
-                                lines.append("    Sources:")
-                                for source in data["sources"][:2]:
-                                    fixed_source = re.sub("\[|\]", "", source)
-                                    lines.append(f"       - {fixed_source}")
-                        elif isinstance(data, list) and data:
-                            lines.append(f"  - {display_key}:")
-                            for item in data:
-                                lines.append(f"    * {item}")
-                        elif isinstance(data, (str, int)) and data:
-                            lines.append(f"  - {display_key}: {data}/10")
+            lines.append("General Advice:")
+            lines.extend(parse_advice(signals))
         else:
             lines.append("_No actionable advice from recent coverage._")
 
@@ -661,6 +758,14 @@ class Orchestrator:
                 event="overview_init",
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
+            )
+            result = self.storage.get_all_saved_advice(self._session_id)
+            self.logger.log(
+                level="INFO",
+                event="overview_results",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                meta={"result": result},
             )
         return state
 
@@ -1180,9 +1285,6 @@ class Orchestrator:
                     "type": type(state.signals).__name__,
                 },
             )
-            # self.storage.save_to_container(
-            #     state.signals, "insights", check_duplicate=False
-            # )
 
         except MCPToolError as e:
             state.signals = {
@@ -1247,8 +1349,10 @@ class Orchestrator:
             )
             self._session_mem["hitl_rerun_details"] = ""
             self._session_mem["hitl_rerun_reason"] = HitlRerunReason.NIL
+            recorded_signals = copy.deepcopy(state.signals)
+            recorded_signals["session_id"] = self._session_id
             self.storage.save_to_container(
-                state.signals, "insights", check_duplicate=False
+                recorded_signals, "insights", check_duplicate=False
             )
         elif state.hitl_decision == HitlDecision.RERUN:
             # Determine the source payload to patch (prefer advisory signals.advice if present)
@@ -1384,6 +1488,10 @@ class Orchestrator:
                 else:
                     fin_info = d0
 
+        all_advice = []
+        if state.intent == Intent.OVERVIEW:
+            all_advice = self.storage.get_all_saved_advice(self._session_id)
+
         result = {
             "intent": state.intent,
             "entity": state.entity,
@@ -1394,8 +1502,19 @@ class Orchestrator:
             "confidence": None,
             "fin_info": fin_info,
             "hitl_decision": state.hitl_decision,
+            "all_advice": all_advice,
         }
 
+        self.logger.log(
+            level="INFO",
+            event="render_input",
+            session_id=self._session_id or "demo",
+            intent=state.intent.value,
+            entity=state.entity,
+            meta={
+                "result": result,
+            },
+        )
         state.rendered = render_chat(result)
         self.logger.log(
             level="INFO",
