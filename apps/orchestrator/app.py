@@ -125,7 +125,7 @@ def parse_advice(
     result = []
     entity_name = full_advice.get("hnwi_name", "")
     advice_info = full_advice.get("advice", {})
-    if verbose and entity_idx != -1:
+    if not verbose and entity_idx != -1:
         result.append(str(entity_idx) + ". " + entity_name.title())
 
     for header_class, header_info in advice_info.items():
