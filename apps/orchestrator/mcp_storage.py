@@ -46,8 +46,7 @@ class StorageMCP:
         self.db = self.cosmos_client.get_database_client(db_name)
 
         orchestrator_url = os.getenv("ORCHESTRATOR_URL", "")
-        default_notify = f"{orchestrator_url}/notify" if orchestrator_url else ""
-        self.notify_url = os.getenv("NOTIFY_URL", default_notify)
+        self.notify_url = f"{orchestrator_url}/notify" if orchestrator_url else ""
 
         log_cfg = mcp_log_cfg.get("mcp_storage", {})
 
