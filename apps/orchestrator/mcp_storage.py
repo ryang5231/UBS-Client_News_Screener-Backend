@@ -8,6 +8,8 @@ import numpy as np
 from dotenv import load_dotenv
 import logging
 from apps.common.paths import ensure_apps_in_path
+import os
+import requests
 
 ensure_apps_in_path()
 load_dotenv()
@@ -42,6 +44,10 @@ class StorageMCP:
         """Initialize Cosmos DB client and database reference."""
         self.cosmos_client = CosmosClient(cosmos_url, cosmos_key)
         self.db = self.cosmos_client.get_database_client(db_name)
+
+        orchestrator_url = os.getenv("ORCHESTRATOR_URL", "")
+        default_notify = f"{orchestrator_url}/notify" if orchestrator_url else ""
+        self.notify_url = os.getenv("NOTIFY_URL", default_notify)
 
         log_cfg = mcp_log_cfg.get("mcp_storage", {})
 
@@ -261,6 +267,50 @@ class StorageMCP:
                     exc_info=True,
                     no_save=True,
                 )
+
+        # Notify backend when a new article is saved
+        if container_name == "articles" and self.notify_url and saved > 0:
+            try:
+                first_item = items[0]
+                person = first_item.get("person", "unknown")
+                # print(data)
+                notify_payload = {
+                    "person": person,
+                    "message": f"New articles available for {person}",
+                    "timestamp": datetime.utcnow().isoformat(),
+                }
+
+                resp = requests.post(
+                    self.notify_url,
+                    json=notify_payload,
+                    headers={"Content-Type": "application/json"},
+                    timeout=10,
+                )
+
+                if resp.status_code == 200:
+                    self.logger.log(
+                        level="INFO",
+                        event="[cosmos_notify_success]",
+                        intent="[cosmos_save_to_container]",
+                        message=f"Notification sent for {clean_item.get('person')}",
+                    )
+                else:
+                    self.logger.log(
+                        level="WARNING",
+                        event="[cosmos_notify_failed]",
+                        intent="[cosmos_save_to_container]",
+                        message=f"Notify failed with status {resp.status_code}",
+                    )
+
+            except Exception as e:
+                self.logger.log(
+                    level="ERROR",
+                    event="[cosmos_notify_exception]",
+                    intent="[cosmos_save_to_container]",
+                    error=str(e),
+                    exc_info=True,
+                )
+
         self.logger.log(
             level="DEBUG",
             event=f"[cosmos_success_save_to_{container_name}]",
