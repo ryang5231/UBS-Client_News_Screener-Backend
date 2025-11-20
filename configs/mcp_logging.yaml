@@ -14,3 +14,11 @@ mcp_storage:
     - httpx
     - urllib3.connectionpool
     - azure.core.pipeline.policies.http_logging_policy
+mcp_factcheck:
+  level: DEBUG
+  azure_container: logs
+  ignored_loggers:
+    - httpcore
+    - httpx
+    - urllib3.connectionpool
+    - azure.core.pipeline.policies.http_logging_policy

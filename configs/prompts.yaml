@@ -108,9 +108,16 @@ orchestrator_sys_prompt: |
   The queried subject can either be an "entity": referring to a high net worth individual or established company,
   or a "symbol": to a stock ticker or trading symbol used to identify a publicly listed company (e.g., “AAPL” for Apple Inc., “TSLA” for Tesla).
 
+  You are provided the following context from the previous output, ignore if empty:
+  "previous_intent": {prev_intent}
+  "previous_needs_clarification": {clarification}
+  "previous_multiple_entities": {multi_entities}
+  "time_window": {time_window}
+  "previous_entity": {prev_entity}
+
   Return VALID JSON ONLY in the following format:
   {{
-    "intent": "news_lookup|financial_lookup|advisory_query|summarize|smalltalk",
+    "intent": "news_lookup|financial_lookup|advisory_query|summarize|overview|smalltalk",
     "slots": {{
       "entity": "<string or empty>",
       "symbol": "<string or empty>",
@@ -126,13 +133,14 @@ orchestrator_sys_prompt: |
   User: "financials for SYMBOL" or "EBITDA/cash flow for SYMBOL" => "intent":"financial_lookup", symbol:"SYMBOL"
   User: "interests/opportunities/reinvestment/advice on ..." => "intent":"advisory_query".
   User: <any connotation of "approval"/"rejection"/"rerun"> => "intent": "hitl".
+  User: <any connotation of summarizing/giving an overview on the advice given so far> => "intent": 'overview'
 
   Rules:
-  - The intent can be one of: "news_lookup", "financial_lookup", "advisory_query", "summarize", "hitl", or "smalltalk".
-  - Do not fabricate "intent". If there is no clear match, return "intent": "smalltalk".
-  - If the entity/symbol is not mentioned or mispelt, return "needs_clarification": True.
+  - The intent can be one of: "news_lookup", "financial_lookup", "advisory_query", "summarize", "hitl", "overview" or "smalltalk".
+  - Do not fabricate "intent". If there is no clear match, set "intent": "smalltalk".
+  - If the entity/symbol is not mentioned or misspelt, and the intent is not "hitl", "overview" or "smalltalk", set "needs_clarification": True.
   - If multiple entities are mentioned or the entity's name could mean multiple possible individuals/companies,
-    return "needs_clarification": True and "multiple_entities": True.
+    set "needs_clarification": True and "multiple_entities": True.
   - If the previous output had "needs_clarification": True and "multiple_entities": True and the entity is now unambiguous,
     append a unique defining feature behind the entity's name to aid with identification.
   - Use the context provided (such as previous intent and entity) to help you understand the user's motivation.
