@@ -178,7 +178,9 @@ def parse_advice(
 
 def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
     intent = result.get("intent", Intent.NIL)
-    entity = result.get("entity") or "the subject"
+    needs_clarification = result.get("needs_clarification", True)
+    symbol = result.get("symbol", "")
+    entity = result.get("entity", "")
     signals = result.get("signals", {})
     confidence = result.get("confidence", None)
     since_days = result.get("since_days", 7)
@@ -194,6 +196,11 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
     }
+    if needs_clarification:
+        if intent == Intent.FINANCIAL_LOOKUP and not symbol:
+            return "Which ticker symbol do you mean? (e.g., 'financials for AAPL')"
+        else:
+            return "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
 
     if intent == Intent.NEWS_LOOKUP:
         if storage and entity != "the subject":
@@ -269,8 +276,8 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
         hitl_decision = result.get("hitl_decision", HitlDecision.NIL)
         if hitl_decision == HitlDecision.APPROVE:
             return f"Got it, advice generated for {entity.title()} has been approved and saved for later reference."
-        elif hitl_decision == HitlDecision.REJECT:
-            return f"Understood, advice for {entity.title()} has been discarded as per your request. Would you like me to try again with different parameters?"
+        # elif hitl_decision == HitlDecision.REJECT:
+        #     return f"Understood, advice for {entity.title()} has been discarded as per your request. Would you like me to try again with different parameters?"
         elif hitl_decision == HitlDecision.RERUN:
             return f"Noted, advice generation for {entity.title()} has been rerun with your updated parameters..."
 
@@ -727,28 +734,6 @@ class Orchestrator:
             user_input=state.text,
             intent=intent_raw,
             entity=state.entity,
-        )
-        return state
-
-    def _n_clarify_entity(self, state: GraphState) -> GraphState:
-        # Clarify when needed for entity-based AND symbol-based flows
-        if not _needs_clarification(state):
-            return state
-
-        if state.intent == Intent.FINANCIAL_LOOKUP and not state.symbol:
-            state.rendered = (
-                "Which ticker symbol do you mean? (e.g., 'financials for AAPL')"
-            )
-        else:
-            state.rendered = "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
-
-        self.logger.log(
-            level="INFO",
-            event="clarification_needed",
-            session_id=self._session_id or "demo",
-            intent=state.intent.value
-            if isinstance(state.intent, Intent)
-            else state.intent,
         )
         return state
 
@@ -1520,6 +1505,8 @@ class Orchestrator:
 
         result = {
             "intent": state.intent,
+            "needs_clarification": _needs_clarification(state),
+            "symbol": state.symbol,
             "entity": state.entity,
             "since_days": state.since_days,
             "bullets": bullets,
@@ -1564,13 +1551,17 @@ class Orchestrator:
             return "overview"
         elif state.intent == Intent.HITL:
             return "hitl"
-        elif state.intent in {
-            Intent.NEWS_LOOKUP,
-            Intent.FINANCIAL_LOOKUP,
-            Intent.ADVISE,
-            Intent.SUMMARIZE,
-        } and state.meta.get("needs_clarification"):
-            return "clarify_entity"
+        elif (
+            state.intent
+            in {
+                Intent.NEWS_LOOKUP,
+                Intent.FINANCIAL_LOOKUP,
+                Intent.ADVISE,
+                Intent.SUMMARIZE,
+            }
+            and _needs_clarification(state)
+        ) or state.intent == Intent.NIL:
+            return "render"
 
         return "normal_route"
 
@@ -1578,6 +1569,9 @@ class Orchestrator:
         return "render"
 
     def _terminate_at_retrieve(self, state: GraphState) -> bool:
+        """
+        Terminate at retriever node if intent is financial lookup.
+        """
         self.logger.log(
             level="DEBUG",
             event="router_decide_retrieve_term",
@@ -1607,7 +1601,6 @@ class Orchestrator:
     def _build_graph(self):
         g = StateGraph(GraphState)
         g.add_node(Node.ROUTE.value, self._n_route)
-        g.add_node(Node.CLARIFY.value, self._n_clarify_entity)
         g.add_node(Node.OVERVIEW.value, self._n_overview)
         g.add_node(Node.RETRIEVE.value, self._n_retrieve)
         g.add_node(Node.SUMMARIZE.value, self._n_summarize)
@@ -1623,7 +1616,7 @@ class Orchestrator:
             {
                 "normal_route": Node.RETRIEVE.value,
                 "advise_source_go_ahead": Node.ADVISORY.value,
-                "clarify_entity": Node.CLARIFY.value,
+                "render": Node.RENDER.value,
                 "overview": Node.OVERVIEW.value,
                 "hitl": Node.HITL.value,
             },
@@ -1639,12 +1632,11 @@ class Orchestrator:
             self._terminate_at_summarize,  # routing function
             {True: Node.RENDER.value, False: Node.ADVISORY.value},
         )
-        g.add_edge(Node.ADVISORY.value, Node.HITL.value)
+        g.add_edge(Node.ADVISORY.value, Node.RENDER.value)
         g.add_conditional_edges(
             Node.HITL.value,
             self._decide_hitl,
             {
-                "rerun_retriever": Node.RETRIEVE.value,
                 "rerun_summarizer": Node.SUMMARIZE.value,
                 "rerun_advisory": Node.ADVISORY.value,
                 "render": Node.RENDER.value,
