@@ -276,27 +276,25 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
 
     lines: list[str] = []
     if intent == Intent.OVERVIEW:
-        # overview_data = {
-        #     "intent": "overview",
-        #     "entity": entity,
-        #     "advice_list": [],
-        #     "meta": {
-        #         "timestamp": datetime.now(timezone.utc).isoformat(),
-        #         "count": len(all_advice),
-        #     },
-        # }
+        overview_data: dict[str, Any] = {
+            "intent": "overview",
+            "entity": entity,
+            "advice_list": [],
+            "meta": {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "count": len(all_advice),
+            },
+        }
 
         for i, advice in enumerate(all_advice, start=1):
-            response["advice_list"].append(
+            overview_data["advice_list"].append(
                 parse_advice(advice, verbose=False, entity_idx=i)
             )
 
-        return response
+        return overview_data
 
     if not entity or entity == "the subject":
         return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
-
-    # --- Advisory view: focus on interests first, avoid repeating full summary
 
     # --- Advisory view: focus on interests first, avoid repeating full summary
     if intent == Intent.ADVISE:
