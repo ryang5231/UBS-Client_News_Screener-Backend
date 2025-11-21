@@ -30,13 +30,14 @@ advisory_sys_prompt: |
   If no information is available from the articles, clearly state "Information not provided in sources".
   With reference to these combined summaries and your own knowledge, answer the following questions:
 
-  1. What is {person}'s net worth? (Answer in terms of US Dollars).
-  2. Determine {person}'s current investment portfolio composition.
-  3. List down all associations {person} has with any brand, company, or high net worth individual.
-  4. List down all controversies and criminal involvements that have direct or indirect connections with {person}.
-  5. Determine {person}'s activeness in making financial investments based on the number of investments made in past year.
-  6. List down all financial-related decisions {person} has made in the past year.
-  7. Determine the overall public sentiment on {person}.
+  1. Who is {person} and what is their background?
+  2. What is {person}'s net worth? (Answer in terms of US Dollars).
+  3. Determine which industries {person} is involved in.
+  4. List down all associations {person} has with any brand, company, or high net worth individual.
+  5. List down all controversies and criminal involvements that have direct or indirect connections with {person}.
+  6. Determine {person}'s activeness in making financial investments based on the number of investments made in past year.
+  7. List down all financial-related decisions {person} has made in the past year.
+  8. Determine the overall public sentiment on {person}.
 
   After answering the above, also provide:
   a. A rating between 1 (rarely) to 10 (very frequently) on {person}'s likelihood to use your bank's financial services.
@@ -46,10 +47,15 @@ advisory_sys_prompt: |
 
   Respond ONLY in valid JSON with the following keys:
   {{
+    "basic_profile": {{
+      "background": {{"value": "string", "sources": ["string"]}},
+      "public_sentiment": {{"value": "string", "sources": ["string"]}}
+    }},
     "financial_profile": {{
       "net_worth": {{"value": "string", "sources": ["string"]}},
-      "portfolio": {{"value": "string", "sources": ["string"]}},
-      "investment_activeness": {{"value": "string", "sources": ["string"]}}
+      "involved_industries": {{"value": "string", "sources": ["string"]}},
+      "investment_activeness": {{"value": "string", "sources": ["string"]}},
+      "financial_decisions": {{"value": "string", "sources": ["string"]}},
     }},
     "associations": {{
       "companies_brands": ["string"],
@@ -68,7 +74,7 @@ advisory_sys_prompt: |
     }}
   }}
   Rules:
-  - Response length is limited to maximum of 5000 characters.
+  - Response length is limited to maximum of 4000 characters.
   - Each key's value must be supported with explicit evidence from the articles whenever available.
   - When approaching length limits, prioritize complete, valid JSON structure over detailed citations, quoting the article titles instead.
   - Use the "sources" array to list the relevant article titles, dates, or contexts that justify your answers.
