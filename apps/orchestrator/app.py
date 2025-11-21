@@ -125,7 +125,7 @@ def parse_advice(
     result = []
     entity_name = full_advice.get("hnwi_name", "")
     advice_info = full_advice.get("advice", {})
-    if verbose and entity_idx != -1:
+    if not verbose and entity_idx != -1:
         result.append(str(entity_idx) + ". " + entity_name.title())
 
     for header_class, header_info in advice_info.items():
@@ -869,10 +869,27 @@ class Orchestrator:
                 state.entity, state.since_days, limit=None
             )
 
+            self.logger.log(
+                level="DEBUG",
+                event="retrieved_raw_resp",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+                meta={"articles": raw_response},
+            )
+
             if isinstance(raw_response, dict) and "results" in raw_response:
                 results = raw_response["results"]
                 state.docs = results.get("articles", [])
-                profiles = results.get("profiles", [])
+                profiles = results.get("combined_profiles", [])
+                self.logger.log(
+                    level="DEBUG",
+                    event="retrieved_items",
+                    session_id=self._session_id or "demo",
+                    intent=state.intent.value,
+                    entity=state.entity,
+                    meta={"articles": state.docs, "profiles": profiles},
+                )
 
                 # Save profiles if present
                 if profiles:
