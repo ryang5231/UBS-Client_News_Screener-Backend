@@ -448,7 +448,15 @@ def generate_advice(
         results = {
             "id": hnwi_name + "-" + str(uuid.uuid4()),
             "hnwi_name": hnwi_name,
-            "articles_considered": [a.get("id") for a in cleaned_articles],
+            "articles_considered": [
+                {
+                    "id": a.get("id"),
+                    "title": a.get("title", "No title"),
+                    "url": a.get("url", ""),
+                    "source": a.get("source", {}),
+                }
+                for a in cleaned_articles
+            ],
             "advice": summary_result,
             "updated_at": datetime.now(timezone.utc).isoformat() + "Z",
         }

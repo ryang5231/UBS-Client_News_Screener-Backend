@@ -95,7 +95,7 @@ class GraphState:
     summary: list[dict[str, Any]] = field(default_factory=list)
     signals: Dict[str, Any] = field(default_factory=dict)
     meta: Dict[str, Any] = field(default_factory=dict)
-    rendered: Optional[str] = None
+    rendered: Optional[Union[str, Dict[str, Any]]] = None
     hitl_decision: Optional[HitlDecision] = (
         HitlDecision.NIL
     )  # HitlDecision.APPROVE/REJECT/RERUN/NIL
@@ -121,113 +121,121 @@ def clean_source(src):
 
 def parse_advice(
     full_advice: dict, verbose: bool = True, entity_idx: int = -1
-) -> list[str]:
-    result = []
+) -> dict[str, Any]:
+    """Parse advice data into a structured JSON format.
+
+    Args:
+        full_advice: Dictionary containing the advice data
+        verbose: If True, includes additional details like justifications and sources
+        entity_idx: Optional index of the entity in a list
+
+    Returns:
+        dict: Structured JSON containing the parsed advice data
+    """
+    result: dict[str, Any] = {}
     entity_name = full_advice.get("hnwi_name", "")
     advice_info = full_advice.get("advice", {})
-    if verbose and entity_idx != -1:
-        result.append(str(entity_idx) + ". " + entity_name.title())
 
+    if entity_idx != -1:
+        result["entity_index"] = entity_idx
+    if entity_name:
+        result["entity_name"] = entity_name.title()
+
+    advice_data: dict[str, dict[str, Any]] = {}
     for header_class, header_info in advice_info.items():
         if not hasattr(header_info, "items"):
             continue
 
-        # financial profile, associations, risk assessment
         header_name = header_class.replace("_", " ").title()
-        result.append(f"• {header_name}")
+        section_data: dict[str, Any] = {}
 
-        # net worth, portfolio, companies_brands, individuals, illegal_activity_risk,...
         for subkey, subdata in header_info.items():
             display_key = subkey.replace("_", " ").title()
 
-            # Case 1: { "value": "...", "sources": [...] }
-            if isinstance(subdata, dict) and "value" in subdata:
-                result.append(f"    ◦ {display_key}: {subdata['value']}")
-                if (
-                    "sources" in subdata
-                    and verbose
-                    and "Information not provided in sources" not in subdata["value"]
-                ):
-                    result.append("      Sources:")
-                    if isinstance(subdata["sources"][0], list):
-                        for src in subdata["sources"]:
-                            result.extend(f"       - {clean_source(s)}" for s in src)
-                    elif isinstance(subdata["sources"][0], str):
-                        result.extend(
-                            f"       - {clean_source(s)}" for s in subdata["sources"]
-                        )
-
-            elif isinstance(subdata, dict):
-                result.append(f"    ◦ {display_key}: {subdata['rating']}/10")
-                if "justification" in subdata and verbose:
-                    justifications = ["      Justification:"]
-                    for j in subdata["justification"]:
-                        if isinstance(j, str):
-                            justifications.append(f"      - {j}")
-                        elif isinstance(j, list):
-                            for ls in j:
-                                justifications.extend(f"      - {ele}" for ele in ls)
-                    result.extend(justifications)
-                    # for ls in j:
-                    #     if isinstance(ls, list):
-
-                    #     elif isinstance(ls, str):
-                    #         justifications.extend(f"      - {ls}")
-                    # cleaned_just = list(dict.fromkeys(justifications).keys())
-                    # result.extend(cleaned_just)
-
+            # Handle different types of subdata
+            if isinstance(subdata, dict):
+                if "value" in subdata:
+                    item = {"value": subdata["value"]}
+                    if verbose and "sources" in subdata:
+                        item["sources"] = subdata["sources"]
+                    section_data[display_key] = item
+                elif "rating" in subdata:
+                    item = {"rating": subdata["rating"]}
+                    if verbose and "justification" in subdata:
+                        item["justification"] = subdata["justification"]
+                    section_data[display_key] = item
             elif isinstance(subdata, list):
-                if (subkey == "sources" or subkey == "justification") and verbose:
-                    sources = [f"      {display_key}:"]
-                    if isinstance(subdata[0], list):
-                        for ls in subdata:
-                            sources.extend(f"      - {ele}" for ele in ls)
-                        # remove duplicates
-                        cleaned_sources = list(dict.fromkeys(sources).keys())
-                        result.extend(cleaned_sources)
-                    elif isinstance(subdata[0], str):
-                        for s in subdata:
-                            sources.append(f"      - {clean_source(s)}")
-                        result.extend(sources)
-                else:
-                    result.append(f"    ◦ {display_key}:")
-                    result.extend(f"      - {ele}" for ele in subdata)
+                section_data[display_key] = subdata
+            else:
+                section_data[display_key] = subdata
 
-            elif isinstance(subdata, int):
-                result.append(f"    ◦ {display_key}: {str(subdata)}/10")
+        if section_data:  # Only add non-empty sections
+            advice_data[header_name] = section_data
 
-            # # Case 2: ratings (illegal_activity_risk & reputational_risk)
-            # elif isinstance(data, dict) and "rating" in data:
-            #     result.append(f"    ◦ *{display_key}* Rating: {data['rating']}/10")
-
-            #     if "justification" in data and verbose:
-            #         result.append("        Justification:")
-            #         for j in data["justification"]:
-            #             result.append(f"            - {clean_source(j)}")
-
-            # Case 3: lists (companies, controversies, etc.)
-            # elif isinstance(data, list):
-            #     result.append(f"    ◦ {display_key}:")
-            #     for item in data:
-            #         result.append(f"        - {item}")
-
-            # # Case 4: simple values (strings/ints)
-            # elif isinstance(data, (str, int)):
-            #     result.append(f"    ◦ {display_key}: {data}")
-
+    result["advice"] = advice_data
     return result
 
 
-def render_chat(result: dict) -> str:
+def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
     intent = result.get("intent", Intent.NIL)
     entity = result.get("entity") or "the subject"
-    bullets = result.get("bullets", [])
-    citations = result.get("citations", [])
     signals = result.get("signals", {})
     confidence = result.get("confidence", None)
     since_days = result.get("since_days", 7)
     all_advice = result.get("all_advice", [])
 
+    response = {
+        "intent": intent.value if hasattr(intent, "value") else str(intent),
+        "entity": entity,
+        "since_days": since_days,
+        "articles": [],
+        "meta": {
+            "confidence": confidence,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
+    }
+
+    if intent == Intent.NEWS_LOOKUP:
+        if storage and entity != "the subject":
+            try:
+                articles = storage.get_recent_articles(
+                    person=entity, recent_days=since_days, last_scrape_hours=24
+                )
+
+                if articles:
+                    response["articles"] = [
+                        {
+                            "title": article.get("title", ""),
+                            "summary": article.get("summary", ""),
+                            "url": article.get("url", ""),
+                            "publishedAt": article.get("publishedAt", ""),
+                            "source": article.get("source", ""),
+                        }
+                        for article in articles
+                    ]
+                    response["meta"]["data_source"] = "mcp_storage"
+                else:
+                    # No recent articles found
+                    response["articles"] = []
+                    response["meta"]["data_source"] = "mcp_storage"
+                    response["message"] = (
+                        f"No recent news found for {entity} in the last {since_days} days."
+                    )
+
+                return response
+
+            except Exception as e:
+                logging.error(f"Error fetching articles: {str(e)}")
+                response["articles"] = []
+                response["meta"]["error"] = str(e)
+                response["data_source"] = "mcp_storage"
+                return response
+
+        # If no data is available
+        response["message"] = (
+            f"No recent news found for {entity} in the last {since_days} days."
+        )
+        return response
     if intent == Intent.FINANCIAL_LOOKUP:
         fin = result.get("fin_info") or {}
         if "data" in fin and isinstance(fin["data"], dict):
@@ -266,53 +274,56 @@ def render_chat(result: dict) -> str:
         elif hitl_decision == HitlDecision.RERUN:
             return f"Noted, advice generation for {entity.title()} has been rerun with your updated parameters..."
 
-    lines = []
+    lines: list[str] = []
     if intent == Intent.OVERVIEW:
-        lines += [
-            "**Summary of all advice generated so far**:",
-            "",
-        ]
+        # overview_data = {
+        #     "intent": "overview",
+        #     "entity": entity,
+        #     "advice_list": [],
+        #     "meta": {
+        #         "timestamp": datetime.now(timezone.utc).isoformat(),
+        #         "count": len(all_advice),
+        #     },
+        # }
+
         for i, advice in enumerate(all_advice, start=1):
-            lines.extend(parse_advice(advice, verbose=False, entity_idx=i))
-        return "\n".join(lines)
+            response["advice_list"].append(
+                parse_advice(advice, verbose=False, entity_idx=i)
+            )
+
+        return response
 
     if not entity or entity == "the subject":
         return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
 
     # --- Advisory view: focus on interests first, avoid repeating full summary
+
+    # --- Advisory view: focus on interests first, avoid repeating full summary
     if intent == Intent.ADVISE:
         if signals and signals.get("hnwi_name") == entity:
-            lines += [
-                f"**Advisor view for {entity.title()}** (last {since_days} days):",
-                "",
-            ]
-            lines.append("General Advice:")
-            lines.extend(parse_advice(signals))
+            # Get the structured advice
+            advice_json = parse_advice(signals)
+
+            # Build the response as a dictionary
+            response = {
+                "intent": "advise",
+                "entity": entity,
+                "since_days": since_days,
+                "advice": advice_json,
+                "meta": {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "message": "Advisory data generated successfully",
+                },
+            }
+            return response
         else:
-            lines.append("_No actionable advice from recent coverage._")
+            return {
+                "intent": "advise",
+                "entity": entity,
+                "message": "No actionable advice from recent coverage.",
+                "meta": {"timestamp": datetime.now(timezone.utc).isoformat()},
+            }
 
-    # --- News lookup / summarize: your original view
-    lines += [
-        f"Here's the latest on **{entity.title()}** (last {since_days} days):",
-        "",
-    ]
-    lines += [f"• {b}" for b in bullets] if bullets else ["_No recent articles found._"]
-
-    if isinstance(confidence, (int, float)):
-        lines += ["", f"_Summary confidence: {confidence:.2f}_"]
-
-    if citations:
-        lines += ["", "**Sources:**"]
-        for c in citations:
-            lines.append(
-                f"• {c.get('title', 'Source')} — {c.get('publishedAt', '')} — {c.get('url', '')}"
-            )
-
-    if intent == Intent.ADVISE:
-        lines += [
-            "",
-            "If you have any feedback on the advice, please let me know (approve and save/reject and rerun/rerun with your instruction).",
-        ]
     return "\n".join(lines)
 
 
@@ -1515,7 +1526,7 @@ class Orchestrator:
                 "result": result,
             },
         )
-        state.rendered = render_chat(result)
+        state.rendered = render_chat(result, self.storage)
         self.logger.log(
             level="INFO",
             event="render_completed",

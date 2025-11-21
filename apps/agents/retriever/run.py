@@ -54,9 +54,14 @@ def normalize_people(s: str) -> List[str]:
 def _sort_key_publish_date(rec: Dict):
     """Sort by publish_date (latest first)."""
     try:
-        return dtp.parse(rec.get("publish_date") or "1900-01-01T00:00:00Z")
+        # If it's already a timestamp (float), return it directly
+        if isinstance(rec.get("publish_date"), (int, float)):
+            return float(rec["publish_date"])
+        # Otherwise parse the date string to timestamp
+        dt = dtp.parse(rec.get("publish_date") or "1900-01-01T00:00:00Z")
+        return dt.timestamp()
     except Exception:
-        return dtp.parse("1900-01-01T00:00:00Z")
+        return 0.0  # Return Unix epoch for invalid dates
 
 
 # ---------------------- Main Ingestion ----------------------
@@ -162,7 +167,18 @@ def run_ingestion(
 
             title = art["title"]
             content = art["content"]
+
+            # Convert publish_date to timestamp
             publish_date = art["publish_date"] or item.get("published", "")
+            if publish_date:
+                try:
+                    dt = dtp.parse(publish_date)
+                    publish_date = dt.timestamp()
+                except Exception:
+                    publish_date = 0.0  # Use 0.0 for invalid dates
+            else:
+                publish_date = 0.0  # Default to Unix epoch if no date
+
             src = art["source"]
 
             # ---- Filtering ----
