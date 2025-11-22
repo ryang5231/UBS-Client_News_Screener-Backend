@@ -260,7 +260,7 @@ class MCPRegistry:
         self.logger.log(
             level="DEBUG",
             event="mcp_register",
-            intent="mcp_reg_{name}",
+            intent=f"mcp_reg_{name}",
             message=f"Registering MCP server '{name}' with cmd={cmd} cwd={cwd}",
             entity=None,
         )

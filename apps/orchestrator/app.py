@@ -878,10 +878,27 @@ class Orchestrator:
                 state.entity, state.since_days, limit=None
             )
 
+            self.logger.log(
+                level="DEBUG",
+                event="retrieved_raw_resp",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+                meta={"articles": raw_response},
+            )
+
             if isinstance(raw_response, dict) and "results" in raw_response:
                 results = raw_response["results"]
                 state.docs = results.get("articles", [])
-                profiles = results.get("profiles", [])
+                profiles = results.get("combined_profiles", [])
+                self.logger.log(
+                    level="DEBUG",
+                    event="retrieved_items",
+                    session_id=self._session_id or "demo",
+                    intent=state.intent.value,
+                    entity=state.entity,
+                    meta={"articles": state.docs, "profiles": profiles},
+                )
 
                 # Save profiles if present
                 if profiles:
