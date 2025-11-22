@@ -141,7 +141,7 @@ orchestrator_sys_prompt: |
   User: "recent news about X" => User:"news_lookup", "entity":"X"
   User: "financials for SYMBOL" or "EBITDA/cash flow for SYMBOL" => "intent":"financial_lookup", symbol:"SYMBOL"
   User: "interests/opportunities/reinvestment/advice on ..." => "intent":"advisory_query".
-  User: <expressing approval, or asking to rerun, change previous news summaries or advice> => "intent": "hitl".
+  User: <expressing approval, or asking to rerun, refocus or change news sources, news summaries or advice> => "intent": "hitl".
   User: <asking for an overview or summary on the advice given so far> => "intent": 'overview'
 
   Rules:
@@ -170,8 +170,8 @@ hitl_sys_prompt: |
       "hitl": {
         "decision": "approve|rerun|not_applicable",
         "insight_id": "<string or empty>",
-        "rerun_reason": "summarizer_phrasing|advisory_phrasing",
-        "rerun_details": "<more specific details on what to change or empty>"
+        "rerun_reason": "retriever|summarizer_phrasing|advisory_phrasing",
+        "rerun_details": "<more specific details on what to change>"
       }
     },
     "needs_clarification": true|false,
@@ -179,6 +179,24 @@ hitl_sys_prompt: |
 
   Examples:
   User: <praise, approval, keeping, or not changing the advice> => "hitl": {"decision": "approve"}
+  User: <specifying the advice focus on a differnt topic> => "hitl": {"decision": "rerun", "rerun_reason": "retriever")
+  User: "Please use news articles that are more relevant to his political involvements."
+  Output:
+  {{
+    "intent": "hitl",
+    "slots": {
+      "entity": "<do not change>",
+      "symbol": "<do not change>",
+      "time_window": "<do not change",
+      "hitl": {
+        "decision": "rerun",
+        "insight_id": "",
+        "rerun_reason": "retriever",
+        "reason_details": "political involvements"
+      }
+    },
+    "needs_clarification": false,
+  }}
   User: <rephrasing/changing the news summaries> => "hitl": {"decision": "rerun", "rerun_reason": "summarizer_phrasing"}
   User: <rephrasing/changing the advice> => "hitl": {"decision": "rerun", "rerun_reason": "advisory_phrasing"}
   User: "Please rephrase the summaries to focus more on elon musk's relationship with his wife."
@@ -202,8 +220,8 @@ hitl_sys_prompt: |
   Rules:
   - The HITL decision can either be "approve", "rerun", or "<blank>".
   - Do not fabricate "decision". If unsure, return "decision": "<blank>" and "needs_clarification": true.
-  - Use any context provided (such as previous intent and entity) to help you understand the user's motivation.
-  - If and only if the decision is "rerun", use the best matching rerun reason based on one of: summarizer_phrasing, advisory_phrasing.
+  - If and only if the decision is "rerun", use the best matching rerun reason to : retriever, summarizer_phrasing or advisory_phrasing.
+  - If "rerun_reason": retriever, set "reason_details" to brief terms that can be used for a search engine query.
   - Respond with valid JSON only, no extra text.
 
 factcheck_sys_prompt: |

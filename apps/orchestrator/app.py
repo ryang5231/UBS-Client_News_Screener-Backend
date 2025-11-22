@@ -5,11 +5,9 @@ import os
 from typing import List, Dict, Any
 import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
-from pathlib import Path
 from typing import Optional, Union
 from datetime import datetime, timezone
 import copy
-import yaml
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
 from orchestrator.llm import LLMError, build_llm
@@ -21,6 +19,7 @@ from orchestrator.session_store import SessionStore, build_store
 from orchestrator.mcp_embedder import embed as mcp_embed
 from apps.common.enums import HitlDecision, Intent, HitlRerunReason, Node
 from apps.common.paths import ensure_apps_in_path, get_config_path, get_apps_dir
+from apps.common.yaml_config import prompt_cfg, mcp_cfg, orch_cfg, routes_cfg, llm_cfg
 from apps.common.log_tools import truncate_log_payload
 
 ensure_apps_in_path()
@@ -28,15 +27,9 @@ ensure_apps_in_path()
 load_dotenv()
 
 
-def load_yaml(path: str | Path) -> dict:
-    with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-prompt_template = load_yaml(get_config_path("prompts.yaml"))
-orchestrator_sys_prompt = prompt_template["orchestrator_sys_prompt"]
+orchestrator_sys_prompt = prompt_cfg["orchestrator_sys_prompt"]
 INTENT_SYSTEM = orchestrator_sys_prompt
-HITL_SYSTEM = prompt_template["hitl_sys_prompt"]
+HITL_SYSTEM = prompt_cfg["hitl_sys_prompt"]
 
 
 def llm_route(
@@ -1240,17 +1233,17 @@ class Orchestrator:
         summ_list = state.summary if isinstance(state.summary, list) else []
         hnwi_info = self.storage.get_hnwi_info(state.entity)
 
-        self.logger.log(
-            level="DEBUG",
-            event="advisory_init",
-            session_id=self._session_id or "demo",
-            intent=state.intent.value,
-            entity=state.entity,
-            meta={
-                "summaries_count": len(summ_list),
-                "has_hnwi_info": hnwi_info is not None,
-            },
-        )
+        if state.intent == Intent.HITL:
+            summ_list = self._session_mem.get("last_summaries", "")
+            if not summ_list:
+                self.logger.log(
+                    level="ERROR",
+                    event="advisory_hitl_missing_summaries",
+                    session_id=self._session_id or "demo",
+                    intent=state.intent.value,
+                    meta={"summaries": summ_list},
+                )
+                return state
 
         try:
             self.logger.log(
@@ -1259,15 +1252,19 @@ class Orchestrator:
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
+                meta={
+                    "summaries_count": len(summ_list),
+                    "has_hnwi_info": hnwi_info is not None,
+                },
             )
             hitl_details = (self._session_mem or {}).get("hitl_rerun_details")
             state.signals = self.advisory_advise(
                 summ_list, hnwi_info, hitl_rerun_details=hitl_details
             )
-            if self._session_mem:
-                self._session_mem["last_signals"] = state.signals
-                self._session_mem["hitl_rerun_details"] = None
-            self._session_mem["last_insight_id"] = state.signals["id"]
+
+            self._session_mem["last_signals"] = state.signals
+            self._session_mem["last_insight_id"] = state.signals.get("id", "")
+            self._session_mem["hitl_rerun_details"] = None
 
             self.logger.log(
                 level="DEBUG",
@@ -1362,9 +1359,7 @@ class Orchestrator:
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
-                meta=truncate_log_payload(
-                    {"advice_to_change": state.signals}, max_str_len=100, max_list_len=3
-                ),
+                meta={"reason": state.hitl_rerun_reason},
             )
             # ensure the rerun has the necessary inputs to regenerate
             # Alias for cleaner reading
@@ -1422,7 +1417,7 @@ class Orchestrator:
         if state.intent == Intent.SMALL_TALK:
             try:
                 smalltalk_system = (
-                    prompt_template.get("smalltalk_sys_prompt")
+                    prompt_cfg.get("smalltalk_sys_prompt")
                     or "You are a friendly assistant."
                 )
                 if self.llm and hasattr(self.llm, "chat_text"):
@@ -1430,7 +1425,7 @@ class Orchestrator:
                 else:
                     # Fallback string from prompts.yaml
                     reply = (
-                        prompt_template.get("smalltalk_fallback_text")
+                        prompt_cfg.get("smalltalk_fallback_text")
                         or "Hi there! How can I help with news, financials, or advice today?"
                     )
             except Exception as e:
@@ -1445,7 +1440,7 @@ class Orchestrator:
                     exc_info=True,
                 )
                 reply = (
-                    prompt_template.get("smalltalk_fallback_text")
+                    prompt_cfg.get("smalltalk_fallback_text")
                     or "Hi there! How can I help with news, financials, or advice today?"
                 )
             state.rendered = reply
@@ -1753,8 +1748,6 @@ class Orchestrator:
         self._session_mem["last_intent"] = intent.value
         self._session_mem["last_entity"] = entity
         self._session_mem["last_time_window"] = since_days
-        if signals:
-            self._session_mem["last_signals"] = signals
 
         self.logger.log(
             level="DEBUG",
@@ -1809,10 +1802,10 @@ def main():
     ap.add_argument("--render", choices=["chat", "json"], default="chat")
     args = ap.parse_args()
 
-    mcp_cfg = load_yaml(args.mcp)
-    orch_cfg = load_yaml(args.orch)
-    routes_cfg = load_yaml(args.routes)
-    llm_cfg = load_yaml(args.llm)
+    # mcp_cfg = load_yaml(args.mcp)
+    # orch_cfg = load_yaml(args.orch)
+    # routes_cfg = load_yaml(args.routes)
+    # llm_cfg = load_yaml(args.llm)
 
     app = Orchestrator(mcp_cfg, orch_cfg, routes_cfg, llm_cfg)
     try:

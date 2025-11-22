@@ -19,6 +19,7 @@ class Intent(str, Enum):
 
 
 class HitlRerunReason(str, Enum):
+    RETRIEVER = "retriever"
     SUMMARIZER_PHRASING = "summarizer_phrasing"
     ADVISORY_PHRASING = "advisory_phrasing"
     NIL = ""
