@@ -70,7 +70,7 @@ DISPATCH = {
 
 
 def main():
-    # print("[DEBUG] retriever_server started!", file=sys.stderr)
+    print("[DEBUG] retriever_server started!", file=sys.stderr)
     for line in sys.stdin:
         if not line.strip():
             continue

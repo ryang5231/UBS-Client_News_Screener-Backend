@@ -19,13 +19,8 @@ class Intent(str, Enum):
 
 
 class HitlRerunReason(str, Enum):
-    SUMMARIZER_PHRASING = "summary_phrasing"
-    ADVISORY_PHRASING = "advice_phrasing"
-    # GENERIC = "generic"  # adjust timeframe to 10 days, num_sources += 10?
-    # TIMEFRAME = "change_timeframe"  # increase/decrease since_days accordingly
-    # ADJUST_SCOPE = (
-    #     "adjust_scope"  # include/exclude sources about <>, use more/less sources
-    # )
+    SUMMARIZER_PHRASING = "summarizer_phrasing"
+    ADVISORY_PHRASING = "advisory_phrasing"
     NIL = ""
 
 

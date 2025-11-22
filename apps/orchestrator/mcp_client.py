@@ -7,6 +7,7 @@ from orchestrator.mcp_storage import StorageMCP
 from typing import Any, Dict, Optional
 from apps.common.paths import ensure_apps_in_path
 from dotenv import load_dotenv
+from apps.common.log_tools import truncate_log_payload
 
 load_dotenv()
 ensure_apps_in_path()
@@ -119,8 +120,11 @@ class MCPProcess:
             level="DEBUG",
             event=f"mcp_client_{self.name}_send",
             intent="mcp_rpc",
-            message=f"MCPProcess.rpc SENDING to {self.name}: {payload[:200]}...",
+            message=f"MCPProcess.rpc SENDING to {self.name}: ",
             entity=None,
+            meta=truncate_log_payload(
+                {"payload": payload}, max_str_len=100, max_list_len=3
+            ),
         )
 
         try:
@@ -131,12 +135,16 @@ class MCPProcess:
             # Read single line JSON response
             line = self.p.stdout.readline()
             # log_line = truncate_strings(line, limit=50)
+
             self.logger.log(
                 level="DEBUG",
                 event=f"mcp_client_{self.name}_output",
                 intent="mcp_rpc",
-                message=f"MCPProcess.rpc RAW STDOUT from {self.name}: {line[:200]}...",
+                message=f"MCPProcess.rpc RAW STDOUT from {self.name}:",
                 entity=None,
+                meta=truncate_log_payload(
+                    {"result": line}, max_str_len=100, max_list_len=3
+                ),
             )
 
             if not line.strip():
@@ -294,13 +302,14 @@ class MCPRegistry:
         if name not in self.procs:
             raise MCPToolError(f"unknown MCP server '{name}'")
 
-        shortened_params = json.dumps(params)[:200]
-
         self.logger.log(
             level="DEBUG",
             event=f"mcp_{name}_call_{method}",
             intent="mcp_reg",
-            message=f"MCPRegistry.call -> {name}.{method} params={shortened_params}",
+            message=f"MCPRegistry.call -> {name}.{method}",
             entity=None,
+            meta=truncate_log_payload(
+                {"params": params}, max_str_len=100, max_list_len=3
+            ),
         )
         return self.procs[name].rpc(method, params, timeout)
