@@ -210,6 +210,8 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
                             "url": article.get("url", ""),
                             "publishedAt": article.get("publishedAt", ""),
                             "source": article.get("source", ""),
+                            "similar_articles": article.get("similar_articles", ""),
+                            "fact_check": article.get("fact_check", ""),
                         }
                         for article in articles
                     ]
@@ -246,24 +248,44 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
         income = fin.get("income_statement") or {}
         balance = fin.get("balance_sheet") or {}
 
-        fy = income.get("fiscal_date") or income.get("fiscalDateEnding") or "N/A"
-        rev = income.get("totalRevenue")
-        ni = income.get("netIncome")
-        ta = balance.get("totalAssets")
-
-        def _fmt(v, billions=False):
-            if isinstance(v, (int, float)):
-                return f"${v / 1e9:.0f}B" if billions else f"${v:,.0f}"
-            return str(v) if v is not None else "N/A"
-
-        rev_str = _fmt(rev, billions=True)
-        ni_str = _fmt(ni, billions=True)
-        ta_str = _fmt(ta, billions=True)
-
-        return (
-            f"Financial data for {symbol} (fiscal year ending {fy}) has been saved.\n"
-            f"Key figures: Revenue {rev_str}, Net Income {ni_str}, Total Assets {ta_str}."
+        # Extract financial data
+        fiscal_year = (
+            income.get("fiscal_date") or income.get("fiscalDateEnding") or "N/A"
         )
+        revenue = income.get("totalRevenue")
+        net_income = income.get("netIncome")
+        total_assets = balance.get("totalAssets")
+
+        # Prepare response
+        response = {
+            "intent": "financial_lookup",
+            "financial_data": {
+                "symbol": symbol,
+                "fiscal_year": fiscal_year,
+                "financials": {
+                    "revenue": revenue,
+                    "net_income": net_income,
+                    "total_assets": total_assets,
+                },
+                "formatted": {
+                    "revenue": f"${revenue / 1e9:.0f}B"
+                    if isinstance(revenue, (int, float))
+                    else "N/A",
+                    "net_income": f"${net_income / 1e9:.0f}B"
+                    if isinstance(net_income, (int, float))
+                    else "N/A",
+                    "total_assets": f"${total_assets / 1e9:.0f}B"
+                    if isinstance(total_assets, (int, float))
+                    else "N/A",
+                },
+                "meta": {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "currency": "USD",
+                },
+            },
+        }
+
+        return response
 
     if intent == Intent.HITL:
         hitl_decision = result.get("hitl_decision", HitlDecision.NIL)
@@ -1102,6 +1124,7 @@ class Orchestrator:
                                                         "publish_date": art.get(
                                                             "publish_date"
                                                         ),
+                                                        "url": art.get("url"),
                                                     }
                                                     for art in similar_articles
                                                 ]
