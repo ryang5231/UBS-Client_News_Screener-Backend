@@ -12,7 +12,6 @@ class Intent(str, Enum):
     NEWS_LOOKUP = "news_lookup"
     FINANCIAL_LOOKUP = "financial_lookup"
     OVERVIEW = "overview"
-    # SUMMARIZE = "summarize"
     ADVISE = "advisory_query"
     HITL = "hitl"
     NIL = ""
