@@ -113,6 +113,21 @@ class MCPProcess:
             finally:
                 self.p = None
 
+    def restart(self) -> None:
+        """Force kills the current process and starts a fresh one."""
+        self.logger.log(
+            level="WARNING",
+            event=f"mcp_client_{self.name}_restarting",
+            intent="mcp_lifecycle",
+            message=f"Restarting unresponsive MCP agent: {self.name}",
+            entity=None,
+        )
+        self.stop()  # Kill the old handle
+        self.start()  # Spawn a fresh subprocess
+
+        # Give it a split second to initialize if necessary
+        time.sleep(1.0)
+
     def _read_line_windows(self, timeout: float) -> str:
         """
         Windows-specific polling to implement timeout on a pipe read without threads.
@@ -158,6 +173,32 @@ class MCPProcess:
         raise TimeoutError(f"Timed out waiting for {self.name}")
 
     def rpc(self, method: str, params: Dict[str, Any], timeout: float = 30.0) -> Any:
+        # We attempt the RPC call. If it times out, we restart and try ONE more time.
+        max_retries = 2
+        attempt = 0
+
+        while attempt <= max_retries:
+            try:
+                return self._rpc_internal(method, params, timeout)
+            except (TimeoutError, MCPToolError) as e:
+                # If it's a timeout or a broken pipe, and we haven't retried yet...
+                if attempt < max_retries:
+                    self.logger.log(
+                        level="WARNING",
+                        event=f"mcp_client_{self.name}_retry",
+                        intent="mcp_rpc",
+                        message=f"RPC failed ({e}). Restarting agent and retrying...",
+                        entity=None,
+                    )
+                    self.restart()
+                    attempt += 1
+                else:
+                    # We already retried and it failed again. Give up.
+                    raise e
+
+    def _rpc_internal(
+        self, method: str, params: Dict[str, Any], timeout: float = 30.0
+    ) -> Any:
         """
         Send a JSON RPC request to the subprocess and wait for a single line response.
         Note: Without threading, the 'timeout' parameter is not enforced strictly during the read.
@@ -205,7 +246,7 @@ class MCPProcess:
                         message=f"{self.name}: RPC timed out after {timeout}s",
                         entity=None,
                     )
-                    raise MCPToolError(f"{self.name}: RPC timed out after {timeout}s")
+                    raise TimeoutError(f"{self.name}: RPC timed out after {timeout}s")
             else:
                 # Unix/Linux/Mac support selectors on pipes
                 import selectors
@@ -225,7 +266,7 @@ class MCPProcess:
                         message=f"{self.name}: RPC timed out after {timeout}s",
                         entity=None,
                     )
-                    raise MCPToolError(f"{self.name}: RPC timed out after {timeout}s")
+                    raise TimeoutError(f"{self.name}: RPC timed out after {timeout}s")
                 finally:
                     sel.close()
 
