@@ -1403,7 +1403,6 @@ class Orchestrator:
             # reset all rerun details if any
             self._session_mem["hitl_rerun_details"] = ""
             state.hitl_rerun_reason = HitlRerunReason.NIL
-            state.hitl_decision = HitlDecision.NIL
 
             recorded_signals = copy.deepcopy(state.signals)
             recorded_signals["session_id"] = self._session_id
@@ -1599,6 +1598,8 @@ class Orchestrator:
                 else -1,
             },
         )
+        # wipe this
+        state.hitl_decision = HitlDecision.NIL
         return state
 
     def _decide_pathing(self, state: GraphState) -> str:
