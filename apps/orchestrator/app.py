@@ -7,7 +7,6 @@ import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
 from typing import Optional, Union
 from datetime import datetime, timezone
-import copy
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
 from orchestrator.llm import LLMError, build_llm
@@ -726,7 +725,6 @@ class Orchestrator:
         entity_intents = {
             Intent.NEWS_LOOKUP,
             Intent.ADVISE,
-            Intent.SUMMARIZE,
             Intent.FINANCIAL_LOOKUP,
             Intent.HITL,
         }
@@ -771,31 +769,31 @@ class Orchestrator:
         )
         return state
 
-    def _n_overview(self, state: GraphState) -> GraphState:
-        if state.intent != Intent.OVERVIEW:
-            self.logger.log(
-                level="INFO",
-                event="overview_invalid_intent",
-                message="completely unintended behaviour",
-                session_id=self._session_id or "demo",
-                intent=state.intent.value,
-            )
-        else:
-            self.logger.log(
-                level="INFO",
-                event="overview_init",
-                session_id=self._session_id or "demo",
-                intent=state.intent.value,
-            )
-            result = self.storage.get_all_saved_advice(self._session_id)
-            self.logger.log(
-                level="INFO",
-                event="overview_results",
-                session_id=self._session_id or "demo",
-                intent=state.intent.value,
-                meta={"result": result},
-            )
-        return state
+    # def _n_overview(self, state: GraphState) -> GraphState:
+    #     if state.intent != Intent.OVERVIEW:
+    #         self.logger.log(
+    #             level="INFO",
+    #             event="overview_invalid_intent",
+    #             message="completely unintended behaviour",
+    #             session_id=self._session_id or "demo",
+    #             intent=state.intent.value,
+    #         )
+    #     else:
+    #         self.logger.log(
+    #             level="INFO",
+    #             event="overview_init",
+    #             session_id=self._session_id or "demo",
+    #             intent=state.intent.value,
+    #         )
+    #         result = self.storage.get_all_saved_advice(self._session_id)
+    #         self.logger.log(
+    #             level="INFO",
+    #             event="overview_results",
+    #             session_id=self._session_id or "demo",
+    #             intent=state.intent.value,
+    #             meta={"result": result},
+    #         )
+    #     return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
         """
@@ -842,10 +840,10 @@ class Orchestrator:
                 state.docs = []
             return state
 
-        # --- News / Advisory / Summarize flow ---
+        # --- News / Advisory flow ---
         hitl_decision = state.hitl_decision
         hitl_reason = state.hitl_rerun_reason
-        if intent in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE} or (
+        if intent in {Intent.NEWS_LOOKUP, Intent.ADVISE} or (
             intent == Intent.HITL
             and hitl_decision == HitlDecision.RERUN
             and hitl_reason == HitlRerunReason.RETRIEVER
@@ -940,21 +938,23 @@ class Orchestrator:
         Summarize articles and generate embeddings for similarity search.
         The summarizer MCP now returns articles with 'summary' field already attached.
         """
-        if state.intent not in {
+        hitl_reason = state.hitl_rerun_reason
+        intent = state.intent
+        if intent not in {
             Intent.NEWS_LOOKUP,
             Intent.ADVISE,
-            Intent.SUMMARIZE,
         } and not (
-            state.intent == Intent.HITL
+            intent == Intent.HITL
             and state.hitl_decision == HitlDecision.RERUN
-            and state.hitl_rerun_reason == HitlRerunReason.SUMMARIZER_PHRASING
+            and hitl_reason
+            in {HitlRerunReason.SUMMARIZER_PHRASING, HitlRerunReason.RETRIEVER}
         ):
             self.logger.log(
                 level="INFO",
                 event="summarize_skipped",
                 message="Intent not summarizable",
                 session_id=self._session_id or "demo",
-                intent=state.intent.value,
+                intent=intent.value,
             )
             return state
 
@@ -962,7 +962,7 @@ class Orchestrator:
             level="DEBUG",
             event="summarize_init",
             session_id=self._session_id or "demo",
-            intent=state.intent.value,
+            intent=intent.value,
             entity=state.entity,
         )
         max_bullets = self.cfg["defaults"]["max_bullets"]
@@ -978,7 +978,10 @@ class Orchestrator:
         docs_to_summarize = []
         final_articles = []
 
-        if state.intent == Intent.HITL:
+        if (
+            state.intent == Intent.HITL
+            and state.hitl_rerun_reason != HitlRerunReason.RETRIEVER
+        ):
             if self._session_mem:
                 docs_to_summarize = self._session_mem.get("last_docs", [])
 
@@ -989,7 +992,7 @@ class Orchestrator:
                     level="WARNING",
                     event="article_invalid_structure",
                     session_id=self._session_id or "demo",
-                    intent=state.intent.value,
+                    intent=intent.value,
                     entity=state.entity,
                     meta={
                         "id": d.get("id", "unknown")
@@ -1039,7 +1042,7 @@ class Orchestrator:
                         level="ERROR",
                         event="summarize_unexpected_format",
                         session_id=self._session_id or "demo",
-                        intent=Intent.SUMMARIZE.value,
+                        intent=intent.value,
                         entity=state.entity,
                         meta={
                             "message": "Summarizer returned unexpected format",
@@ -1050,6 +1053,17 @@ class Orchestrator:
                     state.summary = final_articles
                     return state
 
+                self.logger.log(
+                    level="DEBUG",
+                    event="summarize_summary_count",
+                    session_id=self._session_id or "demo",
+                    intent=intent.value,
+                    entity=state.entity,
+                    meta={
+                        "": str(type(new_summaries)),
+                    },
+                )
+
                 # Step 3: Process each summarized article
                 for article in new_summaries:
                     try:
@@ -1058,7 +1072,7 @@ class Orchestrator:
                                 level="WARNING",
                                 event="article_not_dict",
                                 session_id=self._session_id or "demo",
-                                intent=Intent.SUMMARIZE.value,
+                                intent=intent.value,
                                 entity=state.entity,
                                 meta={"article_data": str(article)[:100]},
                             )
@@ -1073,7 +1087,7 @@ class Orchestrator:
                                 level="WARNING",
                                 event="summary_empty",
                                 session_id=self._session_id or "demo",
-                                intent=Intent.SUMMARIZE.value,
+                                intent=intent.value,
                                 entity=state.entity,
                                 meta={"id": article.get("id", "unknown")},
                             )
@@ -1131,7 +1145,7 @@ class Orchestrator:
                                             level="WARNING",
                                             event="vector_search_failed",
                                             session_id=self._session_id or "demo",
-                                            intent=Intent.SUMMARIZE.value,
+                                            intent=intent.value,
                                             entity=state.entity,
                                             meta={
                                                 "id": article.get("id", "unknown"),
@@ -1143,7 +1157,7 @@ class Orchestrator:
                                 level="ERROR",
                                 event="embedding_failed",
                                 session_id=self._session_id or "demo",
-                                intent=Intent.SUMMARIZE.value,
+                                intent=intent.value,
                                 entity=state.entity,
                                 meta={
                                     "message": f"Failed to generate embedding: {str(e)}",
@@ -1197,7 +1211,7 @@ class Orchestrator:
                             level="ERROR",
                             event="article_processing_failed",
                             session_id=self._session_id or "demo",
-                            intent=Intent.SUMMARIZE.value,
+                            intent=intent.value,
                             entity=state.entity,
                             meta={
                                 "id": article.get("id", "unknown")
@@ -1217,7 +1231,7 @@ class Orchestrator:
                             level="INFO",
                             event="articles_saved",
                             session_id=self._session_id or "demo",
-                            intent=Intent.SUMMARIZE.value,
+                            intent=intent.value,
                             entity=state.entity,
                             meta={"saved_count": len(newly_valid_articles)},
                         )
@@ -1226,7 +1240,7 @@ class Orchestrator:
                             level="ERROR",
                             event="articles_save_failed",
                             session_id=self._session_id or "demo",
-                            intent=Intent.SUMMARIZE.value,
+                            intent=intent.value,
                             entity=state.entity,
                             meta={
                                 "error": str(save_error),
@@ -1243,7 +1257,7 @@ class Orchestrator:
                     level="ERROR",
                     event="summarize_failed",
                     session_id=self._session_id or "demo",
-                    intent=Intent.SUMMARIZE.value,
+                    intent=intent.value,
                     entity=state.entity,
                     meta={"error": str(e)},
                 )
@@ -1262,7 +1276,7 @@ class Orchestrator:
             level="INFO",
             event="summarize_completed",
             session_id=self._session_id or "demo",
-            intent=Intent.SUMMARIZE.value,
+            intent=intent.value,
             entity=state.entity,
             meta={
                 "total_articles": len(final_articles),
@@ -1295,7 +1309,10 @@ class Orchestrator:
         hnwi_info = self.storage.get_hnwi_info(state.entity)
 
         if state.intent == Intent.HITL:
-            summ_list = self._session_mem.get("last_summaries", "")
+            if state.hitl_rerun_reason != HitlRerunReason.RETRIEVER:
+                summ_list = self._session_mem.get("last_summaries", "")
+            else:
+                summ_list = state.summary
             if not summ_list:
                 self.logger.log(
                     level="ERROR",
@@ -1398,17 +1415,22 @@ class Orchestrator:
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
-                meta={"advice_saved": state.signals, "container": "insights"},
             )
-            # reset all rerun details if any
-            self._session_mem["hitl_rerun_details"] = ""
-            state.hitl_rerun_reason = HitlRerunReason.NIL
 
-            recorded_signals = copy.deepcopy(state.signals)
+            recorded_signals = self._session_mem["last_signals"]
             recorded_signals["session_id"] = self._session_id
             self.storage.save_to_container(
                 recorded_signals, "insights", check_duplicate=False
             )
+            self.logger.log(
+                level="DEBUG",
+                event="hitl_saved_advice",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+                meta={"signals_saved": recorded_signals},
+            )
+
         elif (
             state.hitl_decision == HitlDecision.RERUN
             and state.hitl_rerun_reason != HitlRerunReason.NIL
@@ -1599,13 +1621,11 @@ class Orchestrator:
             },
         )
         # wipe this
-        state.hitl_decision = HitlDecision.NIL
+        self._session_mem["hitl_rerun_details"] = ""
         return state
 
     def _decide_pathing(self, state: GraphState) -> str:
-        if state.intent == Intent.OVERVIEW:
-            return "overview"
-        elif state.intent == Intent.HITL:
+        if state.intent == Intent.HITL:
             self.logger.log(
                 level="DEBUG",
                 event="router_decided_hitl",
@@ -1620,7 +1640,6 @@ class Orchestrator:
                 Intent.NEWS_LOOKUP,
                 Intent.FINANCIAL_LOOKUP,
                 Intent.ADVISE,
-                Intent.SUMMARIZE,
             }
             and _needs_clarification(state)
         ) or state.intent == Intent.NIL:
@@ -1668,20 +1687,30 @@ class Orchestrator:
         """
         Terminate at retriever node if intent is financial lookup.
         """
+        if state.intent == Intent.FINANCIAL_LOOKUP:
+            self.logger.log(
+                level="DEBUG",
+                event="router_decided_retrieve_term",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+            )
+            return True
+
         self.logger.log(
             level="DEBUG",
-            event="router_decide_retrieve_term",
+            event="router_decided_retrieve_continue",
             session_id=self._session_id or "demo",
             intent=state.intent.value,
             entity=state.entity,
         )
-        return True if state.intent == Intent.FINANCIAL_LOOKUP else False
+        return False
 
     def _terminate_at_summarize(self, state: GraphState) -> bool:
-        if state.intent in {Intent.NEWS_LOOKUP, Intent.SUMMARIZE}:
+        if state.intent == Intent.NEWS_LOOKUP:
             self.logger.log(
                 level="DEBUG",
-                event="router_decide_summarize_continue",
+                event="router_decided_summarize_continue",
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
@@ -1713,7 +1742,7 @@ class Orchestrator:
     def _build_graph(self):
         g = StateGraph(GraphState)
         g.add_node(Node.ROUTE.value, self._n_route)
-        g.add_node(Node.OVERVIEW.value, self._n_overview)
+        # g.add_node(Node.OVERVIEW.value, self._n_overview)
         g.add_node(Node.RETRIEVE.value, self._n_retrieve)
         g.add_node(Node.SUMMARIZE.value, self._n_summarize)
         g.add_node(Node.ADVISORY.value, self._n_advisory)
@@ -1728,11 +1757,10 @@ class Orchestrator:
             {
                 "normal_route": Node.RETRIEVE.value,
                 "render": Node.RENDER.value,
-                "overview": Node.OVERVIEW.value,
                 "hitl": Node.HITL.value,
             },
         )
-        g.add_edge(Node.OVERVIEW.value, Node.RENDER.value)
+        # g.add_edge(Node.OVERVIEW.value, Node.RENDER.value)
         g.add_conditional_edges(
             Node.RETRIEVE.value,  # current node
             self._terminate_at_retrieve,  # routing function

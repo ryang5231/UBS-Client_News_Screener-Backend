@@ -20,7 +20,7 @@ def query_person_feed(
     raw_query = person
 
     if hitl_search_terms:
-        raw_query = person + " " + hitl_search_terms
+        raw_query = person + ' "' + hitl_search_terms + '"'
 
     url = _cfg["rss_template"].format(
         query=build_query(raw_query),

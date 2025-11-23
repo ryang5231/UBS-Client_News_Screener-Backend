@@ -126,7 +126,7 @@ orchestrator_sys_prompt: |
 
   Return VALID JSON ONLY in the following format:
   {{
-    "intent": "news_lookup|financial_lookup|advisory_query|summarize|overview|smalltalk",
+    "intent": "news_lookup|financial_lookup|advisory_query|overview|smalltalk",
     "slots": {{
       "entity": "<string or empty>",
       "symbol": "<string or empty>",
@@ -146,8 +146,9 @@ orchestrator_sys_prompt: |
   User: <asks for an overview or summary on the advice given so far> => "intent": "overview".
 
   Rules:
-  - The intent can be one of: "news_lookup", "financial_lookup", "advisory_query", "summarize", "hitl", "overview" or "smalltalk".
+  - The intent can be one of: "news_lookup", "financial_lookup", "advisory_query", "hitl", "overview" or "smalltalk".
   - Do not fabricate "intent". If there is no clear match, set "intent": "smalltalk".
+  - Strictly extract the entity's name only when "intent": hitl, do not include any other descriptors unless "multiple_entities": True in previous context.
   - Correct any misspellings in entity or symbol.
   - If the entity/symbol is not mentioned or misspelt after self-correction, and the intent is not "hitl", "overview" or "smalltalk",
     strictly set "needs_clarification": True.
@@ -155,7 +156,7 @@ orchestrator_sys_prompt: |
     set "needs_clarification": True and "multiple_entities": True.
   - If the previous output had "needs_clarification": True and "multiple_entities": True and the entity is now unambiguous,
     append a unique defining feature behind the entity's name to aid with identification.
-  - Use the context provided to help you understand the user's motivation.
+  - Use the previous context provided to help you understand the user's motivation.
   - Respond with valid JSON only, no extra text.
 
 hitl_sys_prompt: |
@@ -224,7 +225,7 @@ hitl_sys_prompt: |
   - The HITL decision can either be "approve", "rerun", or "<blank>".
   - Do not fabricate "decision". If unsure, return "decision": "<blank>" and "needs_clarification": true.
   - If and only if the decision is "rerun", use the best matching rerun reason to : retriever, summarizer_phrasing or advisory_phrasing.
-  - If "rerun_reason": retriever, set "reason_details" to brief terms that can be used for a search engine query.
+  - If "rerun_reason": retriever, set "reason_details" to brief terms that can be used for a search engine query, excluding the entity's name from the query.
   - Respond with valid JSON only, no extra text.
 
 factcheck_sys_prompt: |
