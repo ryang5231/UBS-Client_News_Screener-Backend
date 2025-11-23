@@ -2,10 +2,13 @@ import json
 import os
 import subprocess
 import logging
-import selectors
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
 from typing import Any, Dict, Optional
+import sys
+import time
+import ctypes
+from ctypes import wintypes
 from apps.common.paths import ensure_apps_in_path
 from dotenv import load_dotenv
 from apps.common.log_tools import truncate_log_payload
@@ -14,6 +17,9 @@ load_dotenv()
 ensure_apps_in_path()
 
 from apps.common.yaml_config import mcp_log_cfg  # noqa: E402
+
+if sys.platform == "win32":
+    import msvcrt
 
 
 class MCPToolError(Exception):
@@ -107,6 +113,50 @@ class MCPProcess:
             finally:
                 self.p = None
 
+    def _read_line_windows(self, timeout: float) -> str:
+        """
+        Windows-specific polling to implement timeout on a pipe read without threads.
+        Uses PeekNamedPipe to check for data availability.
+        """
+        proc = self.p
+        if not proc or not proc.stdout:
+            raise MCPToolError("Process not active")
+
+        # Get the OS handle for the stdout pipe
+        handle = msvcrt.get_osfhandle(proc.stdout.fileno())
+
+        start_time = time.time()
+
+        while (time.time() - start_time) < timeout:
+            total_bytes_avail = wintypes.DWORD(0)
+
+            # Peek at the pipe
+            success = ctypes.windll.kernel32.PeekNamedPipe(
+                wintypes.HANDLE(handle),
+                None,
+                0,
+                None,
+                ctypes.byref(total_bytes_avail),
+                None,
+            )
+
+            # If Peek failed, the process likely closed the pipe
+            if not success:
+                break
+
+            # If data is available, readline() usually won't block
+            if total_bytes_avail.value > 0:
+                return proc.stdout.readline()
+
+            # Check if process died while we were waiting
+            if proc.poll() is not None:
+                break
+
+            # Prevent CPU spin
+            time.sleep(0.05)
+
+        raise TimeoutError(f"Timed out waiting for {self.name}")
+
     def rpc(self, method: str, params: Dict[str, Any], timeout: float = 30.0) -> Any:
         """
         Send a JSON RPC request to the subprocess and wait for a single line response.
@@ -139,18 +189,15 @@ class MCPProcess:
         )
 
         try:
-            # Write to process using the local 'proc' variable
+            # Write request
             proc.stdin.write(payload + "\n")
             proc.stdin.flush()
 
-            # Read response (Blocking call)
-            sel = selectors.DefaultSelector()
-            sel.register(proc.stdout, selectors.EVENT_READ)
-
-            try:
-                events = sel.select(timeout=timeout)
-                if not events:
-                    # Timeout reached
+            # --- Read Response (Windows vs Unix) ---
+            if sys.platform == "win32":
+                try:
+                    line = self._read_line_windows(timeout)
+                except TimeoutError:
                     self.logger.log(
                         level="ERROR",
                         event=f"mcp_client_{self.name}_timeout",
@@ -159,12 +206,40 @@ class MCPProcess:
                         entity=None,
                     )
                     raise MCPToolError(f"{self.name}: RPC timed out after {timeout}s")
+            else:
+                # Unix/Linux/Mac support selectors on pipes
+                import selectors
 
-                # If we are here, data is ready to be read
-                line = proc.stdout.readline()
+                sel = selectors.DefaultSelector()
+                sel.register(proc.stdout, selectors.EVENT_READ)
+                try:
+                    events = sel.select(timeout=timeout)
+                    if not events:
+                        raise TimeoutError()
+                    line = proc.stdout.readline()
+                except TimeoutError:
+                    self.logger.log(
+                        level="ERROR",
+                        event=f"mcp_client_{self.name}_timeout",
+                        intent="mcp_rpc",
+                        message=f"{self.name}: RPC timed out after {timeout}s",
+                        entity=None,
+                    )
+                    raise MCPToolError(f"{self.name}: RPC timed out after {timeout}s")
+                finally:
+                    sel.close()
 
-            finally:
-                sel.close()
+            # --- Common Processing ---
+            self.logger.log(
+                level="DEBUG",
+                event=f"mcp_client_{self.name}_output",
+                intent="mcp_rpc",
+                message=f"MCPProcess.rpc RAW STDOUT from {self.name}:",
+                entity=None,
+                meta=truncate_log_payload(
+                    {"result": line}, max_str_len=100, max_list_len=3
+                ),
+            )
 
             if not line.strip():
                 # Process returned empty string? check stderr safely
