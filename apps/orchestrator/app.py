@@ -346,7 +346,7 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
             }
 
     if not lines:
-        return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
+        return "No output has been generated, possibly due to agent failure(s)/invalid intent. Try another query."
 
     return "\n".join(lines)
 
