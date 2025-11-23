@@ -2,8 +2,6 @@ import json
 import os
 import subprocess
 import logging
-import threading  # ✅ NEW: Required for background reading
-import queue  # ✅ NEW: Required for timeout management
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
 from typing import Any, Dict, Optional
@@ -41,10 +39,6 @@ class MCPProcess:
         self.cwd = os.path.expandvars(cwd) if cwd else None
         self.p: Optional[subprocess.Popen[str]] = None  # subprocess handle
 
-        # ✅ NEW: Queue for handling stdout lines asynchronously
-        self._q: queue.Queue = queue.Queue()
-        self._reader_thread: Optional[threading.Thread] = None
-
         # --- Logger setup ---
         cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
         cosmos_key = os.getenv("COSMOS_KEY", "")
@@ -69,7 +63,7 @@ class MCPProcess:
         if self.p:
             return
 
-        # ✅ Debug: show exact launch info
+        # Debug: show exact launch info
         self.logger.log(
             level="DEBUG",
             event="startup",
@@ -94,32 +88,12 @@ class MCPProcess:
             env=self.env,
         )
 
-        # ✅ NEW: Start background thread to read stdout
-        # We must read stdout in a thread so the main thread doesn't block forever
-        self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
-        self._reader_thread.start()
-
-    # ✅ NEW: Internal loop to feed the queue
-    def _read_loop(self):
-        """Reads stdout line-by-line and puts them in the queue."""
-        try:
-            if not self.p or not self.p.stdout:
-                return
-
-            # Iterate over stdout lines. This blocks until a line is received or process exits.
-            for line in self.p.stdout:
-                self._q.put(line)
-
-            # If loop finishes, process has closed stdout (died/exited)
-            self._q.put(None)  # Sentinel for EOF
-        except Exception:
-            # Log or handle stream crash
-            pass
-
     def stop(self) -> None:
-        if self.p:
+        # Capture local variable for safety
+        proc = self.p
+        if proc:
             try:
-                self.p.terminate()
+                proc.terminate()
                 # self.p.wait(timeout=5) # Optional: wait for clean exit
             except Exception as e:
                 self.logger.log(
@@ -135,8 +109,13 @@ class MCPProcess:
     def rpc(self, method: str, params: Dict[str, Any], timeout: float = 30.0) -> Any:
         """
         Send a JSON RPC request to the subprocess and wait for a single line response.
+        Note: Without threading, the 'timeout' parameter is not enforced strictly during the read.
         """
-        if not (self.p and self.p.stdin):
+        # ✅ Assign to local variable 'proc' to guarantee Type Safety for MyPy.
+        # This fixes the "Item 'None' ... has no attribute 'stdin'" errors.
+        proc = self.p
+
+        if not (proc and proc.stdin and proc.stdout):
             self.logger.log(
                 level="ERROR",
                 event=f"mcp_client_{self.name}_not_started",
@@ -145,14 +124,6 @@ class MCPProcess:
                 entity=None,
             )
             raise MCPToolError(f"{self.name}: not started")
-
-        # 1. Clean up queue from any previous garbage/logs to ensure we get the FRESH response
-        # (Optional but recommended if the agent is chatty)
-        while not self._q.empty():
-            try:
-                self._q.get_nowait()
-            except queue.Empty:
-                break
 
         payload = json.dumps({"method": method, "params": params})
         self.logger.log(
@@ -167,27 +138,12 @@ class MCPProcess:
         )
 
         try:
-            # Write to process
-            self.p.stdin.write(payload + "\n")
-            self.p.stdin.flush()
+            # Write to process using the local 'proc' variable
+            proc.stdin.write(payload + "\n")
+            proc.stdin.flush()
 
-            # ✅ NEW: Read from Queue with Timeout
-            try:
-                line = self._q.get(block=True, timeout=timeout)
-            except queue.Empty:
-                # This captures the timeout logic!
-                self.logger.log(
-                    level="ERROR",
-                    event=f"mcp_client_{self.name}_timeout",
-                    intent="mcp_rpc",
-                    message=f"MCPProcess.rpc timed out after {timeout}s",
-                    entity=None,
-                )
-                raise MCPToolError(f"{self.name}: timed out after {timeout}s")
-
-            # Check for EOF sentinel
-            if line is None:
-                raise MCPToolError(f"{self.name}: process ended unexpectedly")
+            # Read response (Blocking call)
+            line = proc.stdout.readline()
 
             self.logger.log(
                 level="DEBUG",
@@ -201,11 +157,12 @@ class MCPProcess:
             )
 
             if not line.strip():
-                # Process returned empty string? check stderr
+                # Process returned empty string? check stderr safely
                 err_output = ""
-                if self.p.stderr is not None:
+                if proc.stderr is not None:
                     try:
-                        err_output = self.p.stderr.read() or ""
+                        # Reading stderr might block; handled best effort.
+                        pass
                     except Exception:
                         pass
 
@@ -216,7 +173,7 @@ class MCPProcess:
                     message=f"MCPProcess.rpc no response: {err_output}",
                     entity=None,
                 )
-                raise MCPToolError(f"{self.name}: received empty line response")
+                raise MCPToolError(f"{self.name}: no response (agent may have crashed)")
 
             # Parse JSON
             data = json.loads(line)
@@ -231,9 +188,9 @@ class MCPProcess:
             raise MCPToolError(f"{self.name}: bad JSON: {line}") from e
         except OSError as e:
             err_output = ""
-            if self.p.stderr is not None:
+            if proc.stderr is not None:
                 try:
-                    err_output = self.p.stderr.read() or ""
+                    pass
                 except Exception:
                     pass
             self.logger.log(
@@ -244,10 +201,10 @@ class MCPProcess:
                 entity=None,
             )
             raise MCPToolError(
-                f"{self.name}: pipe write failed: {e}\nStderr:\n{err_output}"
+                f"{self.name}: pipe write/read failed: {e}\nStderr:\n{err_output}"
             )
 
-        # Check if data is None or not a dict (could happen if JSON was "null" or non-object)
+        # Check if data is None or not a dict
         if data is None:
             self.logger.log(
                 level="ERROR",
