@@ -81,8 +81,13 @@ advisory_sys_prompt: |
   - If an answer is not supported by any article, explicitly say so and do not fabricate information.
 
 summarizer_sys_prompt: |
-  You are a helpful summarizer. Analyze the following article and return a structured JSON object with the following fields:
+  You are a helpful summarizer. You have the following constraint:
+  ---
+  {hitl_instructions}
+  ---
+  Proceed as normal if there are no specified constraints.
 
+  Analyze the following article and return a structured JSON object with the following fields:
   - summary_text (String): Concise summary of the article (2-3 sentences)
   - model_type (String): The model you are using
   - is_relevant (Boolean): True if the content is relevant to financial or business context
@@ -114,12 +119,10 @@ orchestrator_sys_prompt: |
   The queried subject can either be an "entity": referring to a high net worth individual or established company,
   or a "symbol": to a stock ticker or trading symbol used to identify a publicly listed company (e.g., “AAPL” for Apple Inc., “TSLA” for Tesla).
 
-  You are provided the following context from the previous output, ignore if empty:
-  "previous_intent": {prev_intent}
-  "previous_needs_clarification": {clarification}
-  "previous_multiple_entities": {multi_entities}
-  "time_window": {time_window}
-  "previous_entity": {prev_entity}
+  You are provided the previous output's context , ignore if empty:
+  ---
+  {prev_context}
+  ---
 
   Return VALID JSON ONLY in the following format:
   {{
@@ -135,28 +138,30 @@ orchestrator_sys_prompt: |
   }}
 
   Examples:
-  User: "recent news about X" => User:"news_lookup", "entity":"X"
+  User: "recent news about X" => "intent": "news_lookup", "entity": "X"
   User: "financials for SYMBOL" or "EBITDA/cash flow for SYMBOL" => "intent":"financial_lookup", symbol:"SYMBOL"
-  User: "interests/opportunities/reinvestment/advice on ..." => "intent":"advisory_query".
-  User: <any connotation of "approval"/"rejection"/"rerun"> => "intent": "hitl".
-  User: <any connotation of summarizing/giving an overview on the advice given so far> => "intent": 'overview'
+  User: "advice/insights on X" => "intent":"advisory_query", "entity": "X"
+  User: <expresses approval or asking for no change on generated advice> => "intent": "hitl".
+  User: <asks to rerun/refocus/change news sources, news summaries or advice> => "intent": "hitl".
+  User: <asks for an overview or summary on the advice given so far> => "intent": "overview".
 
   Rules:
   - The intent can be one of: "news_lookup", "financial_lookup", "advisory_query", "summarize", "hitl", "overview" or "smalltalk".
   - Do not fabricate "intent". If there is no clear match, set "intent": "smalltalk".
-  - If the entity/symbol is not mentioned or misspelt, and the intent is not "hitl", "overview" or "smalltalk", set "needs_clarification": True.
+  - Correct any misspellings in entity or symbol.
+  - If the entity/symbol is not mentioned or misspelt after self-correction, and the intent is not "hitl", "overview" or "smalltalk",
+    strictly set "needs_clarification": True.
   - If multiple entities are mentioned or the entity's name could mean multiple possible individuals/companies,
     set "needs_clarification": True and "multiple_entities": True.
   - If the previous output had "needs_clarification": True and "multiple_entities": True and the entity is now unambiguous,
     append a unique defining feature behind the entity's name to aid with identification.
-  - Use the context provided (such as previous intent and entity) to help you understand the user's motivation.
+  - Use the context provided to help you understand the user's motivation.
   - Respond with valid JSON only, no extra text.
 
 hitl_sys_prompt: |
   You are the intent router and reason extractor for a wealth advisor chatbot.
   Your role is to analyze the user's message, determine their verdict on the generated advice and any relevant details.
   Choose the best matching human in the loop (HITL) decision and, if applicable, the reason for a rerun with details.
-  If the rerun details are not clear, refer to the given context of the user's previous prompt.
 
   Return VALID JSON ONLY in the following format:
   {{
@@ -164,46 +169,62 @@ hitl_sys_prompt: |
     "slots": {
       "entity": "<do not change>",
       "symbol": "<do not change>",
-      "time_window": {"since_days": <default 7, unless specified>},
+      "time_window": "<do not change",
       "hitl": {
-        "decision": "approve|reject|rerun|not_applicable",
-        "patch": "<JSON string or empty>",
+        "decision": "approve|rerun|not_applicable",
         "insight_id": "<string or empty>",
-        "rerun_reason": "change_source|change_timeframe|adjust_scope|generic",
-        "rerun_details": "<more specific details on what to change or empty>"
+        "rerun_reason": "retriever|summarizer_phrasing|advisory_phrasing",
+        "rerun_details": "<more specific details on what to change>"
       }
     },
     "needs_clarification": true|false,
   }}
 
   Examples:
-  User: <any connotation of praise, approval, keeping, or no changes to the advice> => "hitl": {"decision": "approve"}
-  User: <any connotation of advice rejection, discarding, or starting over> => "hitl": {"decision": "reject"}
-  User: <any connotation of rerun, retry, editing the advice> => "hitl": {"decision": "rerun", "rerun_reason": <best matching reason>}
-  User: "Please redo with more recent data."
+  User: <praise, approval, keeping, or not changing the advice> => "hitl": {"decision": "approve"}
+  User: <specifying the advice focus on a differnt topic> => "hitl": {"decision": "rerun", "rerun_reason": "retriever")
+  User: "Please use news articles that are more relevant to his political involvements."
   Output:
   {{
     "intent": "hitl",
     "slots": {
       "entity": "<do not change>",
       "symbol": "<do not change>",
-      "time_window": {"since_days": <adjust to >},
+      "time_window": "<do not change",
       "hitl": {
         "decision": "rerun",
-        "patch": "",
         "insight_id": "",
-        "rerun_reason": "change_timeframe",
-        "reason_details": "use data lesser than 7 days old"
+        "rerun_reason": "retriever",
+        "reason_details": "political involvements"
+      }
+    },
+    "needs_clarification": false,
+  }}
+  User: <rephrasing/changing the news summaries> => "hitl": {"decision": "rerun", "rerun_reason": "summarizer_phrasing"}
+  User: <rephrasing/changing the advice> => "hitl": {"decision": "rerun", "rerun_reason": "advisory_phrasing"}
+  User: "Please rephrase the summaries to focus more on elon musk's relationship with his wife."
+  Output:
+  {{
+    "intent": "hitl",
+    "slots": {
+      "entity": "<do not change>",
+      "symbol": "<do not change>",
+      "time_window": "<do not change",
+      "hitl": {
+        "decision": "rerun",
+        "insight_id": "",
+        "rerun_reason": "summarizer_phrasing",
+        "reason_details": "focus more on elon musk's relationship with his wife"
       }
     },
     "needs_clarification": false,
   }}
 
   Rules:
-  - The HITL decision can either be "approve", "reject", "rerun", or "not_applicable".
-  - Do not fabricate "decision". If unsure, return "not_applicable" and "needs_clarification": True.
-  - Use any context provided (such as previous intent and entity) to help you understand the user's motivation.
-  - If and only if the decision is "rerun", use the best matching rerun reason based on one of: "change_source", "change_timeframe", "shift_focus". If the user's reason does not match the three stated, use "generic".
+  - The HITL decision can either be "approve", "rerun", or "<blank>".
+  - Do not fabricate "decision". If unsure, return "decision": "<blank>" and "needs_clarification": true.
+  - If and only if the decision is "rerun", use the best matching rerun reason to : retriever, summarizer_phrasing or advisory_phrasing.
+  - If "rerun_reason": retriever, set "reason_details" to brief terms that can be used for a search engine query.
   - Respond with valid JSON only, no extra text.
 
 factcheck_sys_prompt: |

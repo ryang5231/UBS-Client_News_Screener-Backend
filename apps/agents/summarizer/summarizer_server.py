@@ -72,7 +72,7 @@ def extract_json_from_text(text: str) -> str | None:
     return None
 
 
-def summarize_article(article_text: str, title: str) -> dict:
+def summarize_article(article_text: str, title: str, hitl_instructions: str) -> dict:
     """
     Call OpenRouter API to summarize a single article in a structured JSON format.
     Returns: {"summary": {summary object with all required fields}}
@@ -86,7 +86,9 @@ def summarize_article(article_text: str, title: str) -> dict:
     with open(get_config_path("prompts.yaml"), encoding="utf-8") as f:
         prompts = yaml.safe_load(f)
         prompt_template = prompts["summarizer_sys_prompt"]
-        prompt = prompt_template.format(title=title, article_text=article_text)
+        prompt = prompt_template.format(
+            title=title, article_text=article_text, hitl_instructions=hitl_instructions
+        )
 
     payload = {
         "model": OPENROUTER_MODEL,
@@ -349,6 +351,7 @@ def summarize(params):
     Returns: {"result": [articles with summary field attached]}
     """
     docs = params.get("docs", [])
+    hitl_instructions = params.get("hitl_instructions", "")
     model_type = OPENROUTER_MODEL
 
     # Default summary structure to ensure all required fields are present
@@ -375,7 +378,11 @@ def summarize(params):
 
     for doc in docs:
         # Skip if summary already exists and is valid
-        if "summary" in doc and doc["summary"].get("summary_text"):
+        if (
+            "summary" in doc
+            and isinstance(doc["summary"], dict)
+            and doc["summary"].get("summary_text")
+        ):
             logger.debug(
                 "[Summ. MCP] Existing summary found for %s",
                 doc.get("title", "(untitled)"),
@@ -388,13 +395,23 @@ def summarize(params):
 
             new_docs.append(doc)
             continue
+        elif (
+            "summary" in doc
+            and isinstance(doc["summary"], list)
+            and len(doc["summary"]) > 0
+        ):
+            # Take the first item if it's a list
+            doc["summary"] = doc["summary"][0]
+            if isinstance(doc["summary"], dict) and doc["summary"].get("summary_text"):
+                # Re-run the logic above or just let it fall through to be re-summarized if invalid
+                pass
 
         title = doc.get("title") or doc.get("person") or "(untitled)"
         content = doc.get("content") or ""
 
         # Generate summary
         try:
-            summary_wrapper = summarize_article(content, title)
+            summary_wrapper = summarize_article(content, title, hitl_instructions)
 
             # Ensure all required fields are present in the summary
             if "summary" in summary_wrapper:

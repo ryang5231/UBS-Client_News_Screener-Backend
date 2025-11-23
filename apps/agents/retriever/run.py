@@ -74,6 +74,7 @@ def run_ingestion(
     people: List[str],
     per_person_limit: int = ingest_config.MAX_PER_PERSON,
     delay_s: float = ingest_config.DEFAULT_DELAY_S,
+    hitl_search_terms: str = "",
     no_filter: bool = False,
     debug: bool = False,
     filter_mode: str = "balanced",
@@ -92,9 +93,13 @@ def run_ingestion(
 
         # ---- Select News Source ----
         if source == "google":
-            items = google_news.query_person_feed(person, limit=per_person_limit)
+            items = google_news.query_person_feed(
+                person, hitl_search_terms, limit=per_person_limit
+            )
         elif source == "bing":
-            items = bing_news.query_person_feed(person, limit=per_person_limit)
+            items = bing_news.query_person_feed(
+                person, hitl_search_terms, limit=per_person_limit
+            )
         elif source == "profile":
             combined_profile = {"person": person.lower()}
             profile = wiki_profile.get_profile(person)
@@ -105,8 +110,12 @@ def run_ingestion(
                 combined_profile["forbes"] = forbes
             continue
         elif source == "all":
-            g_items = google_news.query_person_feed(person, limit=per_person_limit)
-            b_items = bing_news.query_person_feed(person, limit=per_person_limit)
+            g_items = google_news.query_person_feed(
+                person, hitl_search_terms, limit=per_person_limit
+            )
+            b_items = bing_news.query_person_feed(
+                person, hitl_search_terms, limit=per_person_limit
+            )
             items = g_items + b_items
 
             combined_profile = {"person": person.lower()}

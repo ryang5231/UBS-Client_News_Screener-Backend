@@ -7,6 +7,7 @@ from orchestrator.mcp_storage import StorageMCP
 from typing import Any, Dict, Optional
 from apps.common.paths import ensure_apps_in_path
 from dotenv import load_dotenv
+from apps.common.log_tools import truncate_log_payload
 
 load_dotenv()
 ensure_apps_in_path()
@@ -62,7 +63,7 @@ class MCPProcess:
         if self.p:
             return
 
-        # ✅ Debug: show exact launch info
+        # Debug: show exact launch info
         self.logger.log(
             level="DEBUG",
             event="startup",
@@ -88,9 +89,12 @@ class MCPProcess:
         )
 
     def stop(self) -> None:
-        if self.p:
+        # Capture local variable for safety
+        proc = self.p
+        if proc:
             try:
-                self.p.terminate()
+                proc.terminate()
+                # self.p.wait(timeout=5) # Optional: wait for clean exit
             except Exception as e:
                 self.logger.log(
                     level="WARNING",
@@ -99,12 +103,19 @@ class MCPProcess:
                     message=f"Could not terminate process '{self.name}': {e}",
                     entity=None,
                 )
+            finally:
+                self.p = None
 
     def rpc(self, method: str, params: Dict[str, Any], timeout: float = 30.0) -> Any:
         """
         Send a JSON RPC request to the subprocess and wait for a single line response.
+        Note: Without threading, the 'timeout' parameter is not enforced strictly during the read.
         """
-        if not (self.p and self.p.stdin and self.p.stdout):
+        # ✅ Assign to local variable 'proc' to guarantee Type Safety for MyPy.
+        # This fixes the "Item 'None' ... has no attribute 'stdin'" errors.
+        proc = self.p
+
+        if not (proc and proc.stdin and proc.stdout):
             self.logger.log(
                 level="ERROR",
                 event=f"mcp_client_{self.name}_not_started",
@@ -119,32 +130,39 @@ class MCPProcess:
             level="DEBUG",
             event=f"mcp_client_{self.name}_send",
             intent="mcp_rpc",
-            message=f"MCPProcess.rpc SENDING to {self.name}: {payload[:200]}...",
+            message=f"MCPProcess.rpc SENDING to {self.name}: ",
             entity=None,
+            meta=truncate_log_payload(
+                {"payload": payload}, max_str_len=100, max_list_len=3
+            ),
         )
 
         try:
-            # Write to process
-            self.p.stdin.write(payload + "\n")
-            self.p.stdin.flush()
+            # Write to process using the local 'proc' variable
+            proc.stdin.write(payload + "\n")
+            proc.stdin.flush()
 
-            # Read single line JSON response
-            line = self.p.stdout.readline()
-            # log_line = truncate_strings(line, limit=50)
+            # Read response (Blocking call)
+            line = proc.stdout.readline()
+
             self.logger.log(
                 level="DEBUG",
                 event=f"mcp_client_{self.name}_output",
                 intent="mcp_rpc",
-                message=f"MCPProcess.rpc RAW STDOUT from {self.name}: {line[:200]}...",
+                message=f"MCPProcess.rpc RAW STDOUT from {self.name}:",
                 entity=None,
+                meta=truncate_log_payload(
+                    {"result": line}, max_str_len=100, max_list_len=3
+                ),
             )
 
             if not line.strip():
-                # Process didn't return anything, grab stderr for debugging
+                # Process returned empty string? check stderr safely
                 err_output = ""
-                if self.p.stderr is not None:
+                if proc.stderr is not None:
                     try:
-                        err_output = self.p.stderr.read() or ""
+                        # Reading stderr might block; handled best effort.
+                        pass
                     except Exception:
                         pass
 
@@ -155,9 +173,7 @@ class MCPProcess:
                     message=f"MCPProcess.rpc no response: {err_output}",
                     entity=None,
                 )
-                raise MCPToolError(
-                    f"{self.name}: no response (agent may have crashed). Stderr:\n{err_output}"
-                )
+                raise MCPToolError(f"{self.name}: no response (agent may have crashed)")
 
             # Parse JSON
             data = json.loads(line)
@@ -172,9 +188,9 @@ class MCPProcess:
             raise MCPToolError(f"{self.name}: bad JSON: {line}") from e
         except OSError as e:
             err_output = ""
-            if self.p.stderr is not None:
+            if proc.stderr is not None:
                 try:
-                    err_output = self.p.stderr.read() or ""
+                    pass
                 except Exception:
                     pass
             self.logger.log(
@@ -188,7 +204,7 @@ class MCPProcess:
                 f"{self.name}: pipe write/read failed: {e}\nStderr:\n{err_output}"
             )
 
-        # Check if data is None or not a dict (could happen if JSON was "null" or non-object)
+        # Check if data is None or not a dict
         if data is None:
             self.logger.log(
                 level="ERROR",
@@ -222,7 +238,6 @@ class MCPProcess:
             )
             raise MCPToolError(f"{self.name}: {data['error']}")
 
-        # ✅ FIX: return the whole object if "result" key missing
         return data.get("result", data)
 
 
@@ -294,13 +309,14 @@ class MCPRegistry:
         if name not in self.procs:
             raise MCPToolError(f"unknown MCP server '{name}'")
 
-        shortened_params = json.dumps(params)[:200]
-
         self.logger.log(
             level="DEBUG",
             event=f"mcp_{name}_call_{method}",
             intent="mcp_reg",
-            message=f"MCPRegistry.call -> {name}.{method} params={shortened_params}",
+            message=f"MCPRegistry.call -> {name}.{method}",
             entity=None,
+            meta=truncate_log_payload(
+                {"params": params}, max_str_len=100, max_list_len=3
+            ),
         )
         return self.procs[name].rpc(method, params, timeout)
