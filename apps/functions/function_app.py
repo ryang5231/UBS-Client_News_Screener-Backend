@@ -30,9 +30,45 @@ from apps.orchestrator.mcp_storage import StorageMCP  # noqa: E402
 app = func.FunctionApp()
 
 
+@app.route(route="health-check", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def health_check(req: func.HttpRequest) -> func.HttpResponse:
+    """Health check endpoint for Azure Load Balancer.
+    Returns 200 OK if the function app is healthy.
+    """
+    logging.info("💚 Health check endpoint called")
+
+    try:
+        # Basic health check - verify environment variables are set
+        required_vars = [
+            "COSMOS_ENDPOINT",
+            "COSMOS_KEY",
+            "COSMOSDB_NAME",
+            "ORCHESTRATOR_URL",
+        ]
+        missing_vars = [var for var in required_vars if not os.getenv(var)]
+
+        if missing_vars:
+            logging.warning(
+                f"⚠️ Health check: Missing environment variables: {missing_vars}"
+            )
+            return func.HttpResponse(
+                body=f"Unhealthy: Missing environment variables: {', '.join(missing_vars)}",
+                status_code=503,
+                mimetype="text/plain",
+            )
+
+        # All checks passed
+        return func.HttpResponse(body="Healthy", status_code=200, mimetype="text/plain")
+    except Exception as e:
+        logging.error(f"❌ Health check failed: {e}")
+        return func.HttpResponse(
+            body=f"Unhealthy: {str(e)}", status_code=503, mimetype="text/plain"
+        )
+
+
 @app.timer_trigger(
-    schedule="0 */1 * * * *",  # every 1 minute for testing
-    # schedule="0 0 */5 * * *",  # every 5 hours
+    # schedule="0 */1 * * * *",  # every 1 minute for testing
+    schedule="0 0 */5 * * *",  # every 5 hours
     arg_name="myTimer",
     run_on_startup=False,
     use_monitor=False,

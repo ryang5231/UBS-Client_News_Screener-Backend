@@ -552,6 +552,30 @@ class StorageMCP:
             print(f"[cosmos] Error finding advice: {e}", file=sys.stderr)
         return result
 
+    def get_all_insights(self) -> list[dict]:
+        container = self.db.get_container_client("insights")
+        query = "SELECT * FROM c"
+        try:
+            result = list(
+                container.query_items(query=query, enable_cross_partition_query=True)
+            )
+            self.logger.log(
+                level="INFO",
+                event="[get_all_insights_executed]",
+                message=f"Found {len(result)} insights",
+                query=query,
+            )
+            return result
+        except Exception as e:
+            self.logger.log(
+                level="ERROR",
+                event="[get_all_insights_failed]",
+                error=str(e),
+                exc_info=True,
+                query=query,
+            )
+            return []
+
     def vector_search_articles(
         self,
         query_embedding: list[float],

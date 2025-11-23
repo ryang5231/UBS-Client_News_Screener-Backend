@@ -1,0 +1,40 @@
+# Azure Functions Dockerfile for Python 3.12
+# Use the official Azure Functions Python base image
+FROM mcr.microsoft.com/azure-functions/python:4-python3.12
+
+# Set environment variables
+ENV AzureWebJobsScriptRoot=/home/site/wwwroot \
+    AzureFunctionsJobHost__Logging__Console__IsEnabled=true \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH="/home/site/wwwroot:${PYTHONPATH}"
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Create the function app directory
+WORKDIR /home/site/wwwroot
+
+# Copy requirements first for better caching
+COPY requirements.txt .
+
+# Install Python dependencies
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
+
+# Copy the entire project structure (needed for shared modules)
+COPY . .
+
+# Ensure the functions directory is accessible
+# Azure Functions expects function.json or function_app.py in the root
+# So we need to copy the functions content to the root
+RUN cp -r apps/functions/* .
+
+# Set proper permissions
+RUN chmod -R 755 /home/site/wwwroot
+
+# Azure Functions will automatically discover and run the timer trigger
+# defined in function_app.py
