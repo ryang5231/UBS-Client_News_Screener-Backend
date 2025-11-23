@@ -109,3 +109,14 @@ def get_financial_data(symbol: str):
         return {"financial_data": data}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/insights")
+def get_all_insights():
+    try:
+        insights = storage.get_all_insights()
+        if not insights:
+            raise HTTPException(status_code=404, detail="No insights found")
+        return {"insights": insights}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

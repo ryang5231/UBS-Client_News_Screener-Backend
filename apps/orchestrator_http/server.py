@@ -4,19 +4,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
 from datetime import datetime
 import uuid
+from apps.common.yaml_config import mcp_cfg, orch_cfg, routes_cfg, llm_cfg
 from apps.orchestrator_http.cosmos_server import router as cosmos_router
 
 from apps.common.paths import (
     CONFIG_DIR,
     PROJECT_ROOT,
     ensure_apps_in_path,
-    get_config_path,
 )
 from apps.common.memory_session import get_session_manager
 
 ensure_apps_in_path()
 
-from orchestrator.app import Orchestrator, load_yaml  # noqa: E402
+from orchestrator.app import Orchestrator  # noqa: E402
 
 # --- Initialize app ---
 app = FastAPI(title="Demo Orchestrator v0:2")
@@ -45,10 +45,10 @@ if not CONFIG_DIR.exists():
 app.include_router(cosmos_router)
 
 # --- Initialize orchestrator ---
-_mcp = load_yaml(get_config_path("mcp_servers.yaml"))
-_orch = load_yaml(get_config_path("orchestrator.yaml"))
-_routes = load_yaml(get_config_path("routes.yaml"))
-_llm = load_yaml(get_config_path("llm.yaml"))
+_mcp = mcp_cfg
+_orch = orch_cfg
+_routes = routes_cfg
+_llm = llm_cfg
 orch = Orchestrator(_mcp, _orch, _routes, _llm)
 orch.start()
 

@@ -3,13 +3,11 @@ import re
 import sys
 from typing import Any, Optional
 from azure.cosmos import CosmosClient, exceptions
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import numpy as np
 from dotenv import load_dotenv
 import logging
 from apps.common.paths import ensure_apps_in_path
-import os
-import requests
 
 ensure_apps_in_path()
 load_dotenv()
@@ -44,9 +42,6 @@ class StorageMCP:
         """Initialize Cosmos DB client and database reference."""
         self.cosmos_client = CosmosClient(cosmos_url, cosmos_key)
         self.db = self.cosmos_client.get_database_client(db_name)
-
-        orchestrator_url = os.getenv("ORCHESTRATOR_URL", "")
-        self.notify_url = f"{orchestrator_url}/notify" if orchestrator_url else ""
 
         log_cfg = mcp_log_cfg.get("mcp_storage", {})
 
@@ -266,50 +261,6 @@ class StorageMCP:
                     exc_info=True,
                     no_save=True,
                 )
-
-        # Notify backend when a new article is saved
-        if container_name == "articles" and self.notify_url and saved > 0:
-            try:
-                first_item = items[0]
-                person = first_item.get("person", "unknown")
-                # print(data)
-                notify_payload = {
-                    "person": person,
-                    "message": f"New articles available for {person}",
-                    "timestamp": datetime.utcnow().isoformat(),
-                }
-
-                resp = requests.post(
-                    self.notify_url,
-                    json=notify_payload,
-                    headers={"Content-Type": "application/json"},
-                    timeout=10,
-                )
-
-                if resp.status_code == 200:
-                    self.logger.log(
-                        level="INFO",
-                        event="[cosmos_notify_success]",
-                        intent="[cosmos_save_to_container]",
-                        message=f"Notification sent for {clean_item.get('person')}",
-                    )
-                else:
-                    self.logger.log(
-                        level="WARNING",
-                        event="[cosmos_notify_failed]",
-                        intent="[cosmos_save_to_container]",
-                        message=f"Notify failed with status {resp.status_code}",
-                    )
-
-            except Exception as e:
-                self.logger.log(
-                    level="ERROR",
-                    event="[cosmos_notify_exception]",
-                    intent="[cosmos_save_to_container]",
-                    error=str(e),
-                    exc_info=True,
-                )
-
         self.logger.log(
             level="DEBUG",
             event=f"[cosmos_success_save_to_{container_name}]",
@@ -407,25 +358,34 @@ class StorageMCP:
             }
 
     def get_recent_articles(
-        self, person: str, recent_days: int = 1, last_scrape_hours: int = 24
-    ) -> list[dict]:
+        self, person: str, recent_days: int = 7, last_scrape_hours: int = 24
+    ) -> dict[str, Any]:
         """
-        Retrieve articles for a person if the last scrape was within a given timeframe.
+        Retrieve articles for a person if the last scrape was within a given timeframe,
+        filtering by UNIX timestamp. If no recent articles are found, returns the top 4 most recent articles.
 
         :param person: Name of the person
         :param recent_days: How many days back to return articles
         :param last_scrape_hours: How recent the last scrape should be to consider cached articles
-        :return: List of articles or empty list if last scrape is older
+        :return: List of articles or top 4 most recent articles if no recent ones found
         """
         container = self.db.get_container_client("articles")
 
-        # Query articles for the person, order by publish_date descending
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        threshold_ts = now_ts - (recent_days * 24 * 60 * 60)
+
+        # First try to get recent articles
         query = """
-        SELECT * FROM c
+        SELECT *
+        FROM c
         WHERE c.person = @person
+        AND c.publish_date >= @threshold
         ORDER BY c.publish_date DESC
         """
-        params = [{"name": "@person", "value": person}]
+        params = [
+            {"name": "@person", "value": person},
+            {"name": "@threshold", "value": threshold_ts},
+        ]
 
         try:
             items = list(
@@ -433,49 +393,34 @@ class StorageMCP:
                     query=query, parameters=params, enable_cross_partition_query=True
                 )
             )
-        except exceptions.CosmosHttpResponseError as e:
-            self.logger.log(
-                level="ERROR",
-                event="[cosmos_error_container_query]",
-                intent="[cosmos_get_recent_articles]",
-                error=str(e),
-                exc_info=True,
-            )
-            # print(f"[cosmos] Error querying articles: {e}", file=sys.stderr)
-            return []
 
-        if not items:
-            return []
+            # If we found recent articles, return them
+            if items:
+                return {"items": items, "are_recent": True, "total": len(items)}
 
-        # Convert publish_date to datetime
-        for item in items:
-            try:
-                item["_publish_dt"] = datetime.fromisoformat(
-                    item["publish_date"].replace("GMT", "+00:00")
+            # If no recent articles, get the top 4 most recent articles regardless of date
+            all_time_query = """
+            SELECT TOP 4 *
+            FROM c
+            WHERE c.person = @person
+            ORDER BY c.publish_date DESC
+            """
+            all_time_params = [{"name": "@person", "value": person}]
+
+            items = list(
+                container.query_items(
+                    query=all_time_query,
+                    parameters=all_time_params,
+                    enable_cross_partition_query=True,
                 )
-            except Exception:
-                item["_publish_dt"] = datetime.now(timezone.utc)
+            )
+            return {"items": items, "are_recent": False, "total": len(items)}
 
-        # Check last scrape (latest article)
-        last_scrape = items[0]["_publish_dt"]
-        now = datetime.now(timezone.utc)
-
-        if (
-            now.replace(tzinfo=timezone.utc) - last_scrape.replace(tzinfo=timezone.utc)
-        ) > timedelta(hours=last_scrape_hours):
-            # Last scrape is too old
-            return []
-
-        # Filter articles within recent_days
-        threshold_date = now - timedelta(days=recent_days)
-        recent_articles = [
-            {k: v for k, v in item.items() if k != "_publish_dt"}
-            for item in items
-            if item["_publish_dt"].replace(tzinfo=timezone.utc)
-            >= threshold_date.replace(tzinfo=timezone.utc)
-        ]
-
-        return recent_articles
+        except exceptions.CosmosHttpResponseError as e:
+            self.logger.error(
+                f"[cosmos_error_container_query] Failed to query articles: {e}"
+            )
+            return {"items": [], "are_recent": False, "total": 0}
 
     def get_hnwi_info(self, person: str) -> dict[str, Any]:
         """
@@ -618,6 +563,30 @@ class StorageMCP:
         except exceptions.CosmosHttpResponseError as e:
             print(f"[cosmos] Error finding advice: {e}", file=sys.stderr)
         return result
+
+    def get_all_insights(self) -> list[dict]:
+        container = self.db.get_container_client("insights")
+        query = "SELECT * FROM c"
+        try:
+            result = list(
+                container.query_items(query=query, enable_cross_partition_query=True)
+            )
+            self.logger.log(
+                level="INFO",
+                event="[get_all_insights_executed]",
+                message=f"Found {len(result)} insights",
+                query=query,
+            )
+            return result
+        except Exception as e:
+            self.logger.log(
+                level="ERROR",
+                event="[get_all_insights_failed]",
+                error=str(e),
+                exc_info=True,
+                query=query,
+            )
+            return []
 
     def vector_search_articles(
         self,

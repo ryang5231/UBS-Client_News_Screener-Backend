@@ -13,7 +13,7 @@ servers:
         - httpx
         - urllib3.connectionpool
         - azure.core.pipeline.policies.http_logging_policy
-    timeout_sec: 40
+    timeout_sec: 60
 
   summarizer:
     enabled: true
@@ -29,7 +29,7 @@ servers:
         - httpx
         - urllib3.connectionpool
         - azure.core.pipeline.policies.http_logging_policy
-    timeout_sec: 60
+    timeout_sec: 150
 
   advisory:
     enabled: true
@@ -45,4 +45,4 @@ servers:
         - httpx
         - urllib3.connectionpool
         - azure.core.pipeline.policies.http_logging_policy
-    timeout_sec: 60
+    timeout_sec: 300

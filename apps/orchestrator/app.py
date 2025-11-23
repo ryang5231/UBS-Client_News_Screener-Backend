@@ -5,12 +5,8 @@ import os
 from typing import List, Dict, Any
 import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
-from pathlib import Path
 from typing import Optional, Union
 from datetime import datetime, timezone
-import re
-import copy
-import yaml
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
 from orchestrator.llm import LLMError, build_llm
@@ -22,39 +18,26 @@ from orchestrator.session_store import SessionStore, build_store
 from orchestrator.mcp_embedder import embed as mcp_embed
 from apps.common.enums import HitlDecision, Intent, HitlRerunReason, Node
 from apps.common.paths import ensure_apps_in_path, get_config_path, get_apps_dir
+from apps.common.yaml_config import prompt_cfg, mcp_cfg, orch_cfg, routes_cfg, llm_cfg
+from apps.common.log_tools import truncate_log_payload
 
 ensure_apps_in_path()
 
 load_dotenv()
 
 
-def load_yaml(path: str | Path) -> dict:
-    with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-prompt_template = load_yaml(get_config_path("prompts.yaml"))
-orchestrator_sys_prompt = prompt_template["orchestrator_sys_prompt"]
+orchestrator_sys_prompt = prompt_cfg["orchestrator_sys_prompt"]
 INTENT_SYSTEM = orchestrator_sys_prompt
-HITL_SYSTEM = prompt_template["hitl_sys_prompt"]
+HITL_SYSTEM = prompt_cfg["hitl_sys_prompt"]
 
 
 def llm_route(
     llm,
     user_text: str,
-    prev_intent: Optional[str] = None,
-    prev_entity: Optional[str] = None,
-    time_window: Optional[Dict[str, Any]] = None,
-    clarification: Optional[str] = None,
-    multi_entities: Optional[str] = None,
+    prev_context: Dict[str, Any],
 ) -> dict:
-    # ctx = f"Previous intent={prev_intent or ''}; previous entity={prev_entity or ''}; previous time window={time_window or {}}."
     system_prompt = INTENT_SYSTEM.format(
-        prev_intent=prev_intent or "",
-        clarification=clarification or "",
-        multi_entities=multi_entities or "",
-        time_window=time_window or "",
-        prev_entity=prev_entity or "",
+        prev_context=prev_context or "",
     )
     return llm.chat_json(system_prompt, f"{user_text}")
 
@@ -95,14 +78,13 @@ class GraphState:
     summary: list[dict[str, Any]] = field(default_factory=list)
     signals: Dict[str, Any] = field(default_factory=dict)
     meta: Dict[str, Any] = field(default_factory=dict)
-    rendered: Optional[str] = None
+    rendered: Optional[Union[str, Dict[str, Any]]] = None
     hitl_decision: Optional[HitlDecision] = (
         HitlDecision.NIL
-    )  # HitlDecision.APPROVE/REJECT/RERUN/NIL
+    )  # HitlDecision.APPROVE/RERUN/NIL
     hitl_rerun_reason: Optional[HitlRerunReason] = (
         HitlRerunReason.NIL
-    )  # reason for rerun
-    hitl_patch: Optional[Union[str, Dict[str, Any]]] = None  # JSON string or dict
+    )  # HitlDecision.SUMMARIZER/ADVISORY_PHRASING/NIL
     insight_id: Optional[str] = None
 
 
@@ -110,124 +92,153 @@ def _needs_clarification(state: GraphState) -> bool:
     return bool(state.meta.get("needs_clarification"))
 
 
-def clean_source(src):
-    """Normalize each source entry to a printable string."""
-    # src_string = ""
-    # if isinstance(src, list):
-    #     for s in src:
-    #         src_string += " - " + str(s) + "\n"
-    return re.sub(r"\[|\]", "", src)
-
-
 def parse_advice(
     full_advice: dict, verbose: bool = True, entity_idx: int = -1
-) -> list[str]:
-    result = []
+) -> dict[str, Any]:
+    """Parse advice data into a structured JSON format.
+
+    Args:
+        full_advice: Dictionary containing the advice data
+        verbose: If True, includes additional details like justifications and sources
+        entity_idx: Optional index of the entity in a list
+
+    Returns:
+        dict: Structured JSON containing the parsed advice data
+    """
+    result: dict[str, Any] = {}
     entity_name = full_advice.get("hnwi_name", "")
     advice_info = full_advice.get("advice", {})
-    if not verbose and entity_idx != -1:
-        result.append(str(entity_idx) + ". " + entity_name.title())
 
+    if entity_idx != -1:
+        result["entity_index"] = entity_idx
+    if entity_name:
+        result["entity_name"] = entity_name.title()
+
+    advice_data: dict[str, dict[str, Any]] = {}
     for header_class, header_info in advice_info.items():
         if not hasattr(header_info, "items"):
             continue
 
-        # financial profile, associations, risk assessment
         header_name = header_class.replace("_", " ").title()
-        result.append(f"• {header_name}")
+        section_data: dict[str, Any] = {}
 
-        # net worth, portfolio, companies_brands, individuals, illegal_activity_risk,...
         for subkey, subdata in header_info.items():
             display_key = subkey.replace("_", " ").title()
 
-            # Case 1: { "value": "...", "sources": [...] }
-            if isinstance(subdata, dict) and "value" in subdata:
-                result.append(f"    ◦ {display_key}: {subdata['value']}")
-                if (
-                    "sources" in subdata
-                    and verbose
-                    and "Information not provided in sources" not in subdata["value"]
-                ):
-                    result.append("      Sources:")
-                    if isinstance(subdata["sources"][0], list):
-                        for src in subdata["sources"]:
-                            result.extend(f"       - {clean_source(s)}" for s in src)
-                    elif isinstance(subdata["sources"][0], str):
-                        result.extend(
-                            f"       - {clean_source(s)}" for s in subdata["sources"]
-                        )
-
-            elif isinstance(subdata, dict):
-                result.append(f"    ◦ {display_key}: {subdata['rating']}/10")
-                if "justification" in subdata and verbose:
-                    justifications = ["      Justification:"]
-                    for j in subdata["justification"]:
-                        if isinstance(j, str):
-                            justifications.append(f"      - {j}")
-                        elif isinstance(j, list):
-                            for ls in j:
-                                justifications.extend(f"      - {ele}" for ele in ls)
-                    result.extend(justifications)
-                    # for ls in j:
-                    #     if isinstance(ls, list):
-
-                    #     elif isinstance(ls, str):
-                    #         justifications.extend(f"      - {ls}")
-                    # cleaned_just = list(dict.fromkeys(justifications).keys())
-                    # result.extend(cleaned_just)
-
+            # Handle different types of subdata
+            if isinstance(subdata, dict):
+                if "value" in subdata:
+                    item = {"value": subdata["value"]}
+                    if verbose and "sources" in subdata:
+                        item["sources"] = subdata["sources"]
+                    section_data[display_key] = item
+                elif "rating" in subdata:
+                    item = {"rating": subdata["rating"]}
+                    if verbose and "justification" in subdata:
+                        item["justification"] = subdata["justification"]
+                    section_data[display_key] = item
             elif isinstance(subdata, list):
-                if (subkey == "sources" or subkey == "justification") and verbose:
-                    sources = [f"      {display_key}:"]
-                    if isinstance(subdata[0], list):
-                        for ls in subdata:
-                            sources.extend(f"      - {ele}" for ele in ls)
-                        # remove duplicates
-                        cleaned_sources = list(dict.fromkeys(sources).keys())
-                        result.extend(cleaned_sources)
-                    elif isinstance(subdata[0], str):
-                        for s in subdata:
-                            sources.append(f"      - {clean_source(s)}")
-                        result.extend(sources)
-                else:
-                    result.append(f"    ◦ {display_key}:")
-                    result.extend(f"      - {ele}" for ele in subdata)
+                section_data[display_key] = subdata
+            else:
+                section_data[display_key] = subdata
 
-            elif isinstance(subdata, int):
-                result.append(f"    ◦ {display_key}: {str(subdata)}/10")
+        if section_data:  # Only add non-empty sections
+            advice_data[header_name] = section_data
 
-            # # Case 2: ratings (illegal_activity_risk & reputational_risk)
-            # elif isinstance(data, dict) and "rating" in data:
-            #     result.append(f"    ◦ *{display_key}* Rating: {data['rating']}/10")
-
-            #     if "justification" in data and verbose:
-            #         result.append("        Justification:")
-            #         for j in data["justification"]:
-            #             result.append(f"            - {clean_source(j)}")
-
-            # Case 3: lists (companies, controversies, etc.)
-            # elif isinstance(data, list):
-            #     result.append(f"    ◦ {display_key}:")
-            #     for item in data:
-            #         result.append(f"        - {item}")
-
-            # # Case 4: simple values (strings/ints)
-            # elif isinstance(data, (str, int)):
-            #     result.append(f"    ◦ {display_key}: {data}")
-
+    result["advice"] = advice_data
     return result
 
 
-def render_chat(result: dict) -> str:
+def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
     intent = result.get("intent", Intent.NIL)
-    entity = result.get("entity") or "the subject"
-    bullets = result.get("bullets", [])
-    citations = result.get("citations", [])
+    needs_clarification = result.get("needs_clarification", True)
+    symbol = result.get("symbol", "")
+    entity = result.get("entity", "")
     signals = result.get("signals", {})
     confidence = result.get("confidence", None)
     since_days = result.get("since_days", 7)
     all_advice = result.get("all_advice", [])
 
+    response = {
+        "intent": intent.value if hasattr(intent, "value") else str(intent),
+        "entity": entity,
+        "since_days": since_days,
+        "articles": [],
+        "meta": {
+            "confidence": confidence,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
+    }
+    if needs_clarification:
+        if intent == Intent.FINANCIAL_LOOKUP and not symbol:
+            return "Which ticker symbol do you mean? (e.g., 'financials for AAPL')"
+        else:
+            return "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
+
+    if intent == Intent.NEWS_LOOKUP:
+        if storage and entity != "the subject":
+            try:
+                result = storage.get_recent_articles(
+                    person=entity, recent_days=since_days, last_scrape_hours=24
+                )
+
+                # Check if we got the new format (dictionary with items)
+                if isinstance(result, dict) and "items" in result:
+                    articles = result["items"]
+                    are_recent = result.get("are_recent", True)
+                    response["meta"]["are_articles_recent"] = are_recent
+
+                    if not are_recent and articles:
+                        response["meta"]["message"] = (
+                            f"No recent news found for {entity} in the last {since_days} days. "
+                            "Showing older articles instead."
+                        )
+                else:
+                    # Fallback for old format (just a list)
+                    articles = result or []
+                    response["meta"]["are_articles_recent"] = bool(articles)
+
+                if articles:
+                    response["articles"] = [
+                        {
+                            "title": article.get("title", ""),
+                            "summary": article.get("summary", ""),
+                            "url": article.get("url", ""),
+                            "publish_date": article.get("publish_date", ""),
+                            "source": article.get("source", ""),
+                            "similar_articles": article.get("similar_articles", ""),
+                            "fact_check": article.get("fact_check", ""),
+                            "is_recent": article.get("is_recent", True),
+                        }
+                        for article in articles
+                    ]
+                    response["meta"]["data_source"] = "mcp_storage"
+                else:
+                    # No articles found at all
+                    response["articles"] = []
+                    response["meta"]["data_source"] = "mcp_storage"
+                    response["meta"]["are_articles_recent"] = False
+                    response["message"] = f"No news found for {entity}."
+
+                return response
+
+            except Exception as e:
+                logging.error(f"Error in NEWS_LOOKUP: {str(e)}")
+                response["message"] = "An error occurred while fetching news."
+                return response
+
+            except Exception as e:
+                logging.error(f"Error fetching articles: {str(e)}")
+                response["articles"] = []
+                response["meta"]["error"] = str(e)
+                response["data_source"] = "mcp_storage"
+                return response
+
+        # If no data is available
+        response["message"] = (
+            f"No recent news found for {entity} in the last {since_days} days."
+        )
+        return response
     if intent == Intent.FINANCIAL_LOOKUP:
         fin = result.get("fin_info") or {}
         if "data" in fin and isinstance(fin["data"], dict):
@@ -238,81 +249,102 @@ def render_chat(result: dict) -> str:
         income = fin.get("income_statement") or {}
         balance = fin.get("balance_sheet") or {}
 
-        fy = income.get("fiscal_date") or income.get("fiscalDateEnding") or "N/A"
-        rev = income.get("totalRevenue")
-        ni = income.get("netIncome")
-        ta = balance.get("totalAssets")
-
-        def _fmt(v, billions=False):
-            if isinstance(v, (int, float)):
-                return f"${v / 1e9:.0f}B" if billions else f"${v:,.0f}"
-            return str(v) if v is not None else "N/A"
-
-        rev_str = _fmt(rev, billions=True)
-        ni_str = _fmt(ni, billions=True)
-        ta_str = _fmt(ta, billions=True)
-
-        return (
-            f"Financial data for {symbol} (fiscal year ending {fy}) has been saved.\n"
-            f"Key figures: Revenue {rev_str}, Net Income {ni_str}, Total Assets {ta_str}."
+        # Extract financial data
+        fiscal_year = (
+            income.get("fiscal_date") or income.get("fiscalDateEnding") or "N/A"
         )
+        revenue = income.get("totalRevenue")
+        net_income = income.get("netIncome")
+        total_assets = balance.get("totalAssets")
+
+        # Prepare response
+        response = {
+            "intent": "financial_lookup",
+            "financial_data": {
+                "symbol": symbol,
+                "fiscal_year": fiscal_year,
+                "financials": {
+                    "revenue": revenue,
+                    "net_income": net_income,
+                    "total_assets": total_assets,
+                },
+                "formatted": {
+                    "revenue": f"${revenue / 1e9:.0f}B"
+                    if isinstance(revenue, (int, float))
+                    else "N/A",
+                    "net_income": f"${net_income / 1e9:.0f}B"
+                    if isinstance(net_income, (int, float))
+                    else "N/A",
+                    "total_assets": f"${total_assets / 1e9:.0f}B"
+                    if isinstance(total_assets, (int, float))
+                    else "N/A",
+                },
+                "meta": {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "currency": "USD",
+                },
+            },
+        }
+
+        return response
 
     if intent == Intent.HITL:
         hitl_decision = result.get("hitl_decision", HitlDecision.NIL)
         if hitl_decision == HitlDecision.APPROVE:
             return f"Got it, advice generated for {entity.title()} has been approved and saved for later reference."
-        elif hitl_decision == HitlDecision.REJECT:
-            return f"Understood, advice for {entity.title()} has been discarded as per your request. Would you like me to try again with different parameters?"
-        elif hitl_decision == HitlDecision.RERUN:
-            return f"Noted, advice generation for {entity.title()} has been rerun with your updated parameters..."
+        # elif hitl_decision == HitlDecision.REJECT:
+        #     return f"Understood, advice for {entity.title()} has been discarded as per your request. Would you like me to try again with different parameters?"
 
-    lines = []
+    lines: list[str] = []
     if intent == Intent.OVERVIEW:
-        lines += [
-            "**Summary of all advice generated so far**:",
-            "",
-        ]
+        overview_data: dict[str, Any] = {
+            "intent": "overview",
+            "entity": entity,
+            "advice_list": [],
+            "meta": {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "count": len(all_advice),
+            },
+        }
+
         for i, advice in enumerate(all_advice, start=1):
-            lines.extend(parse_advice(advice, verbose=False, entity_idx=i))
-        return "\n".join(lines)
+            overview_data["advice_list"].append(
+                parse_advice(advice, verbose=False, entity_idx=i)
+            )
+
+        return overview_data
 
     if not entity or entity == "the subject":
         return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
 
     # --- Advisory view: focus on interests first, avoid repeating full summary
-    if intent == Intent.ADVISE:
+    if intent == Intent.ADVISE or hitl_decision == HitlDecision.RERUN:
+        # if hitl_decision == HitlDecision.RERUN:
+        #     f"Noted, advice generation for {entity.title()} has been rerun with your updated parameters..."
         if signals and signals.get("hnwi_name") == entity:
-            lines += [
-                f"**Advisor view for {entity.title()}** (last {since_days} days):",
-                "",
-            ]
-            lines.append("General Advice:")
-            lines.extend(parse_advice(signals))
+            # Get the structured advice
+            advice_json = parse_advice(signals)
+
+            # Build the response as a dictionary
+            response = {
+                "intent": "advise",
+                "entity": entity,
+                "since_days": since_days,
+                "advice": advice_json,
+                "meta": {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "message": "Advisory data generated successfully",
+                },
+            }
+            return response
         else:
-            lines.append("_No actionable advice from recent coverage._")
+            return {
+                "intent": "advise",
+                "entity": entity,
+                "message": "No actionable advice from recent coverage.",
+                "meta": {"timestamp": datetime.now(timezone.utc).isoformat()},
+            }
 
-    # --- News lookup / summarize: your original view
-    lines += [
-        f"Here's the latest on **{entity.title()}** (last {since_days} days):",
-        "",
-    ]
-    lines += [f"• {b}" for b in bullets] if bullets else ["_No recent articles found._"]
-
-    if isinstance(confidence, (int, float)):
-        lines += ["", f"_Summary confidence: {confidence:.2f}_"]
-
-    if citations:
-        lines += ["", "**Sources:**"]
-        for c in citations:
-            lines.append(
-                f"• {c.get('title', 'Source')} — {c.get('publishedAt', '')} — {c.get('url', '')}"
-            )
-
-    if intent == Intent.ADVISE:
-        lines += [
-            "",
-            "If you have any feedback on the advice, please let me know (approve and save/reject and rerun/rerun with your instruction).",
-        ]
     return "\n".join(lines)
 
 
@@ -402,18 +434,25 @@ class Orchestrator:
     # MCP wrappers
     # --------------------------
     def retriever_search(
-        self, entity: str, since_days: int, limit: Optional[int] = None
+        self,
+        entity: str,
+        since_days: int,
+        hitl_search_terms: str = "",
+        limit: Optional[int] = None,
     ):
         method = self.cfg["tools"]["retriever"]["news_search"]
         params = {
             "people": entity,
             "source": "all",
             "limit": limit or 3,
+            "hitl_search_terms": hitl_search_terms,
             "since_days": since_days,  # NEW: pass timeframe through
             "debug": True,
         }
 
-        result = self.registry.call("retriever", method, params)
+        timeout = mcp_cfg["servers"]["retriever"]["timeout_sec"]
+
+        result = self.registry.call("retriever", method, params, timeout=timeout)
         self.logger.log(
             level="INFO",
             event="news_retrieved",
@@ -439,7 +478,8 @@ class Orchestrator:
         params = {"symbol": symbol.upper().strip()}
 
         try:
-            result = self.registry.call("retriever", method, params)
+            timeout = mcp_cfg["retriever"]["timeout_sec"]
+            result = self.registry.call("retriever", method, params, timeout=timeout)
             self.logger.log(
                 level="INFO",
                 event="financial_retrieved",
@@ -482,10 +522,20 @@ class Orchestrator:
             )
             return {"error": str(e), "symbol": symbol.upper()}
 
-    def summarizer_summarize(self, docs: List[Dict[str, Any]], max_bullets: int):
+    def summarizer_summarize(
+        self, docs: List[Dict[str, Any]], hitl_instructions: str, max_bullets: int
+    ):
+        timeout = mcp_cfg["servers"]["summarizer"]["timeout_sec"]
         method = self.cfg["tools"]["summarizer"]["summarize"]
         return self.registry.call(
-            "summarizer", method, {"docs": docs, "max_bullets": max_bullets}
+            "summarizer",
+            method,
+            {
+                "docs": docs,
+                "hitl_instructions": hitl_instructions,
+                "max_bullets": max_bullets,
+            },
+            timeout=timeout,
         )
 
     def advisory_advise(
@@ -496,6 +546,7 @@ class Orchestrator:
     ):
         """Call advisory MCP to generate advice based on the summary and HNWI profile."""
         method = self.cfg["tools"]["advisory"]["advise"]
+        timeout = mcp_cfg["servers"]["advisory"]["timeout_sec"]
         return self.registry.call(
             "advisory",
             method,
@@ -504,39 +555,28 @@ class Orchestrator:
                 "hnwi_info": hnwi_info,
                 "hitl_rerun_details": hitl_rerun_details,
             },
+            timeout=timeout,
         )
-
-    # --------------------------
-    # Utilities
-    # --------------------------
-    def _apply_patch(
-        self, original: Dict[str, Any], patch: Union[str, Dict[str, Any]]
-    ) -> Dict[str, Any]:
-        """
-        Shallow merge for safety: updates top-level keys only.
-        Accepts dict or JSON string; returns a new merged dict.
-        """
-        base = dict(original or {})
-        if patch is None:
-            return base
-        try:
-            to_merge = json.loads(patch) if isinstance(patch, str) else dict(patch)
-        except Exception:
-            # If patch is malformed, keep original intact
-            return base
-        for k, v in to_merge.items():
-            base[k] = v
-        return base
 
     # --------------------------
     # Graph nodes
     # --------------------------
     def _n_route(self, state: GraphState) -> GraphState:
-        prev_intent = (self._session_mem or {}).get("last_intent")
-        prev_entity = (self._session_mem or {}).get("last_entity")
-        time_window = (self._session_mem or {}).get("time_window")
-        prev_needs_clarification = (self._session_mem or {}).get("needs_clarification")
-        prev_multiple_entities = (self._session_mem or {}).get("multiple_entities")
+        previous_context: Dict[str, Any] = {}
+        previous_ctx_keys = [
+            "last_intent",
+            "last_entity",
+            "time_window",
+            "needs_clarification",
+            "multiple_entities",
+        ]
+        if self._session_mem:
+            for key in previous_ctx_keys:
+                previous_context[key] = self._session_mem.get(key, "")
+
+        prev_intent = previous_context.get("last_intent", "")
+        prev_entity = previous_context.get("last_entity", "")
+        time_window = previous_context.get("time_window", "")
 
         routed: Dict[str, Any] = {}
 
@@ -546,11 +586,12 @@ class Orchestrator:
                 routed = llm_route(
                     self.llm,
                     state.text,
-                    prev_intent=prev_intent,
-                    prev_entity=prev_entity,
-                    time_window=time_window,
-                    clarification=prev_needs_clarification,
-                    multi_entities=prev_multiple_entities,
+                    prev_context=previous_context,
+                    # prev_intent=prev_intent,
+                    # prev_entity=prev_entity,
+                    # time_window=time_window,
+                    # clarification=prev_needs_clarification,
+                    # multi_entities=prev_multiple_entities,
                 )
 
                 # Normalize into state
@@ -563,7 +604,7 @@ class Orchestrator:
                 self.logger.log(
                     level="DEBUG",
                     event="route_prelim_done",
-                    message=f"Routed intent: {routed}, prev_intent={prev_intent == Intent.ADVISE}, curr_intent={state.intent == Intent.HITL}",
+                    message=f"Routed intent: {routed}",
                     session_id=self._session_id or "demo",
                     user_input=state.text,
                     intent=intent_raw,
@@ -604,19 +645,30 @@ class Orchestrator:
         # HITL slots (if any)
         hitl = slots.get("hitl") if isinstance(slots.get("hitl"), dict) else None
         if hitl:
+            self.logger.log(
+                level="DEBUG",
+                event="route_hitl_found",
+                session_id=self._session_id or "demo",
+                user_input=state.text,
+                intent=intent_raw,
+                entity=state.entity,
+                meta={
+                    "hitl": hitl,
+                },
+            )
             try:
-                state.hitl_decision = HitlDecision(hitl.get("decision"))  # type: ignore[arg-type]
+                state.hitl_decision = HitlDecision(hitl.get("decision", ""))
             except (ValueError, TypeError):
                 state.hitl_decision = HitlDecision.NIL
             state.insight_id = hitl.get("insight_id")
             if state.hitl_decision == HitlDecision.RERUN:
                 self._session_mem["hitl_rerun_details"] = hitl.get("rerun_details")
                 try:
-                    self._session_mem["hitl_rerun_reason"] = HitlRerunReason(
-                        hitl.get("rerun_reason")
-                    )  # type: ignore[arg-type]
+                    state.hitl_rerun_reason = HitlRerunReason(
+                        hitl.get("rerun_reason", "")
+                    )
                 except (ValueError, TypeError):
-                    self._session_mem["hitl_rerun_reason"] = HitlRerunReason.NIL
+                    state.hitl_rerun_reason = HitlRerunReason.NIL
                 self.logger.log(
                     level="INFO",
                     event="route_hitl_rerun_details_stored",
@@ -625,9 +677,7 @@ class Orchestrator:
                     intent=intent_raw,
                     entity=state.entity,
                     meta={
-                        "hitl_rerun_reason": str(
-                            self._session_mem["hitl_rerun_reason"]
-                        ),
+                        "reason": state.hitl_rerun_reason.value,
                         "hitl_rerun_details": self._session_mem["hitl_rerun_details"],
                     },
                 )
@@ -636,8 +686,7 @@ class Orchestrator:
             level="INFO",
             event="route_hitl_done",
             message=(
-                f"Routed intent: {routed} HITL: decision={state.hitl_decision}, "
-                f"has_patch={state.hitl_patch is not None}, insight_id={state.insight_id}"
+                f"Routed intent: {routed} HITL: decision={state.hitl_decision}, insight_id={state.insight_id}"
             ),
             session_id=self._session_id or "demo",
             user_input=state.text,
@@ -676,7 +725,6 @@ class Orchestrator:
         entity_intents = {
             Intent.NEWS_LOOKUP,
             Intent.ADVISE,
-            Intent.SUMMARIZE,
             Intent.FINANCIAL_LOOKUP,
             Intent.HITL,
         }
@@ -721,53 +769,31 @@ class Orchestrator:
         )
         return state
 
-    def _n_clarify_entity(self, state: GraphState) -> GraphState:
-        # Clarify when needed for entity-based AND symbol-based flows
-        if not _needs_clarification(state):
-            return state
-
-        if state.intent == Intent.FINANCIAL_LOOKUP and not state.symbol:
-            state.rendered = (
-                "Which ticker symbol do you mean? (e.g., 'financials for AAPL')"
-            )
-        else:
-            state.rendered = "Which person/company do you mean? (e.g., 'recent news about Elon Musk, last 7 days')"
-
-        self.logger.log(
-            level="INFO",
-            event="clarification_needed",
-            session_id=self._session_id or "demo",
-            intent=state.intent.value
-            if isinstance(state.intent, Intent)
-            else state.intent,
-        )
-        return state
-
-    def _n_overview(self, state: GraphState) -> GraphState:
-        if state.intent != Intent.OVERVIEW:
-            self.logger.log(
-                level="INFO",
-                event="overview_invalid_intent",
-                message="completely unintended behaviour",
-                session_id=self._session_id or "demo",
-                intent=state.intent.value,
-            )
-        else:
-            self.logger.log(
-                level="INFO",
-                event="overview_init",
-                session_id=self._session_id or "demo",
-                intent=state.intent.value,
-            )
-            result = self.storage.get_all_saved_advice(self._session_id)
-            self.logger.log(
-                level="INFO",
-                event="overview_results",
-                session_id=self._session_id or "demo",
-                intent=state.intent.value,
-                meta={"result": result},
-            )
-        return state
+    # def _n_overview(self, state: GraphState) -> GraphState:
+    #     if state.intent != Intent.OVERVIEW:
+    #         self.logger.log(
+    #             level="INFO",
+    #             event="overview_invalid_intent",
+    #             message="completely unintended behaviour",
+    #             session_id=self._session_id or "demo",
+    #             intent=state.intent.value,
+    #         )
+    #     else:
+    #         self.logger.log(
+    #             level="INFO",
+    #             event="overview_init",
+    #             session_id=self._session_id or "demo",
+    #             intent=state.intent.value,
+    #         )
+    #         result = self.storage.get_all_saved_advice(self._session_id)
+    #         self.logger.log(
+    #             level="INFO",
+    #             event="overview_results",
+    #             session_id=self._session_id or "demo",
+    #             intent=state.intent.value,
+    #             meta={"result": result},
+    #         )
+    #     return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
         """
@@ -776,7 +802,8 @@ class Orchestrator:
         - For financial_lookup, call financial retriever and persist.
         - For news/advisory/summarize, try Cosmos first then retriever MCP.
         """
-        if state.intent == Intent.SMALL_TALK:
+        intent = state.intent
+        if intent == Intent.SMALL_TALK:
             self.logger.log(
                 level="INFO",
                 event="retrieve_skipped_smalltalk",
@@ -784,31 +811,11 @@ class Orchestrator:
                 intent=state.intent.value,
             )
             return state
-        if not state.intent or not (state.entity or state.symbol):
+        if not intent or not (state.entity or state.symbol):
             return state
 
-        # HITL -> fresh advisory run
-        # extract reason for rerunning to invoke correct agents
-        hitl_rerun = (
-            state.intent == Intent.HITL and state.hitl_decision == HitlDecision.RERUN
-        )
-        if hitl_rerun:
-            self.logger.log(
-                level="DEBUG",
-                event="retrieve_hitl_rerun",
-                message=f"Rerunning advisory flow for entity={state.entity}",
-                session_id=self._session_id or "demo",
-                intent=state.intent.value,
-            )
-            # TODO: based on the reason and details, modify
-            if isinstance(state.meta.get("hitl_rerun_count"), int):
-                state.meta["hitl_rerun_count"] += 1
-            else:
-                state.meta["hitl_rerun_count"] = 1
-            state.intent = Intent.ADVISE
-
         # --- Financial lookup flow ---
-        if state.intent == Intent.FINANCIAL_LOOKUP:
+        if intent == Intent.FINANCIAL_LOOKUP:
             raw_response = self.retriever_financials(state.symbol)
 
             self.logger.log(
@@ -833,13 +840,18 @@ class Orchestrator:
                 state.docs = []
             return state
 
-        # --- News / Advisory / Summarize flow ---
-        if state.intent in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE}:
+        # --- News / Advisory flow ---
+        hitl_decision = state.hitl_decision
+        hitl_reason = state.hitl_rerun_reason
+        if intent in {Intent.NEWS_LOOKUP, Intent.ADVISE} or (
+            intent == Intent.HITL
+            and hitl_decision == HitlDecision.RERUN
+            and hitl_reason == HitlRerunReason.RETRIEVER
+        ):
             # 1) Try Cosmos DB first
             self.logger.log(
                 level="DEBUG",
-                event="retrieve_cosmos_articles_check",
-                message="Checking Cosmos DB for container: articles",
+                event="retrieve_invoke_search",
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
             )
@@ -847,26 +859,15 @@ class Orchestrator:
                 person=state.entity, recent_days=state.since_days
             ) """
 
-            # sanity check: did the profile get deleted?
-            """ if (
-                recent_articles
-                and isinstance(state.entity, str)
-                and self.storage.get_hnwi_info(state.entity)
-            ):
-                state.docs = recent_articles
-                self.logger.log(
-                    level="INFO",
-                    event="retrieve_articles_from_cosmos",
-                    session_id=self._session_id or "demo",
-                    intent=state.intent.value,
-                    entity=state.entity,
-                    meta={"articles_count": len(recent_articles)},
-                )
-                return state """
-
             # 2) Fall back to retriever MCP
+            hitl_search_terms = ""
+            if intent == Intent.HITL:
+                hitl_search_terms = self._session_mem["hitl_rerun_details"]
             raw_response = self.retriever_search(
-                state.entity, state.since_days, limit=None
+                state.entity,
+                state.since_days,
+                hitl_search_terms=hitl_search_terms,
+                limit=None,
             )
 
             self.logger.log(
@@ -875,20 +876,26 @@ class Orchestrator:
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
-                meta={"articles": raw_response},
+                meta=truncate_log_payload(
+                    {"articles": raw_response}, max_str_len=100, max_list_len=3
+                ),
             )
 
             if isinstance(raw_response, dict) and "results" in raw_response:
                 results = raw_response["results"]
                 state.docs = results.get("articles", [])
-                profiles = results.get("combined_profiles", [])
+                profiles = results.get("combined_profile", [])
                 self.logger.log(
                     level="DEBUG",
                     event="retrieved_items",
                     session_id=self._session_id or "demo",
                     intent=state.intent.value,
                     entity=state.entity,
-                    meta={"articles": state.docs, "profiles": profiles},
+                    meta=truncate_log_payload(
+                        {"articles": state.docs, "profiles": profiles},
+                        max_str_len=100,
+                        max_list_len=3,
+                    ),
                 )
 
                 # Save profiles if present
@@ -913,6 +920,9 @@ class Orchestrator:
                             error=str(e),
                         )
 
+                # for hitl reference
+                self._session_mem["last_docs"] = state.docs
+                self._session_mem["last_profile"] = profiles
             elif isinstance(raw_response, list):
                 state.docs = raw_response
             else:
@@ -928,19 +938,33 @@ class Orchestrator:
         Summarize articles and generate embeddings for similarity search.
         The summarizer MCP now returns articles with 'summary' field already attached.
         """
-        if state.intent not in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE}:
+        hitl_reason = state.hitl_rerun_reason
+        intent = state.intent
+        if intent not in {
+            Intent.NEWS_LOOKUP,
+            Intent.ADVISE,
+        } and not (
+            intent == Intent.HITL
+            and state.hitl_decision == HitlDecision.RERUN
+            and hitl_reason
+            in {HitlRerunReason.SUMMARIZER_PHRASING, HitlRerunReason.RETRIEVER}
+        ):
             self.logger.log(
                 level="INFO",
                 event="summarize_skipped",
                 message="Intent not summarizable",
                 session_id=self._session_id or "demo",
-                intent=state.intent.value,
+                intent=intent.value,
             )
             return state
 
-        if not state.entity or not state.docs:
-            return state
-
+        self.logger.log(
+            level="DEBUG",
+            event="summarize_init",
+            session_id=self._session_id or "demo",
+            intent=intent.value,
+            entity=state.entity,
+        )
         max_bullets = self.cfg["defaults"]["max_bullets"]
 
         # Extract articles safely
@@ -954,6 +978,13 @@ class Orchestrator:
         docs_to_summarize = []
         final_articles = []
 
+        if (
+            state.intent == Intent.HITL
+            and state.hitl_rerun_reason != HitlRerunReason.RETRIEVER
+        ):
+            if self._session_mem:
+                docs_to_summarize = self._session_mem.get("last_docs", [])
+
         # Step 1: Separate cached vs new articles
         for d in articles:
             if not isinstance(d, dict) or "content" not in d or "publish_date" not in d:
@@ -961,7 +992,7 @@ class Orchestrator:
                     level="WARNING",
                     event="article_invalid_structure",
                     session_id=self._session_id or "demo",
-                    intent=state.intent.value,
+                    intent=intent.value,
                     entity=state.entity,
                     meta={
                         "id": d.get("id", "unknown")
@@ -996,8 +1027,9 @@ class Orchestrator:
 
         if docs_to_summarize:
             try:
+                hitl_instructions = self._session_mem.get("hitl_rerun_details", "")
                 summarized = self.summarizer_summarize(
-                    docs_to_summarize, max_bullets=max_bullets
+                    docs_to_summarize, hitl_instructions, max_bullets=max_bullets
                 )
                 new_summaries = (
                     summarized.get("result", [])
@@ -1010,7 +1042,7 @@ class Orchestrator:
                         level="ERROR",
                         event="summarize_unexpected_format",
                         session_id=self._session_id or "demo",
-                        intent=Intent.SUMMARIZE.value,
+                        intent=intent.value,
                         entity=state.entity,
                         meta={
                             "message": "Summarizer returned unexpected format",
@@ -1021,6 +1053,17 @@ class Orchestrator:
                     state.summary = final_articles
                     return state
 
+                self.logger.log(
+                    level="DEBUG",
+                    event="summarize_summary_count",
+                    session_id=self._session_id or "demo",
+                    intent=intent.value,
+                    entity=state.entity,
+                    meta={
+                        "": str(type(new_summaries)),
+                    },
+                )
+
                 # Step 3: Process each summarized article
                 for article in new_summaries:
                     try:
@@ -1029,7 +1072,7 @@ class Orchestrator:
                                 level="WARNING",
                                 event="article_not_dict",
                                 session_id=self._session_id or "demo",
-                                intent=Intent.SUMMARIZE.value,
+                                intent=intent.value,
                                 entity=state.entity,
                                 meta={"article_data": str(article)[:100]},
                             )
@@ -1044,7 +1087,7 @@ class Orchestrator:
                                 level="WARNING",
                                 event="summary_empty",
                                 session_id=self._session_id or "demo",
-                                intent=Intent.SUMMARIZE.value,
+                                intent=intent.value,
                                 entity=state.entity,
                                 meta={"id": article.get("id", "unknown")},
                             )
@@ -1093,6 +1136,7 @@ class Orchestrator:
                                                         "publish_date": art.get(
                                                             "publish_date"
                                                         ),
+                                                        "url": art.get("url"),
                                                     }
                                                     for art in similar_articles
                                                 ]
@@ -1101,7 +1145,7 @@ class Orchestrator:
                                             level="WARNING",
                                             event="vector_search_failed",
                                             session_id=self._session_id or "demo",
-                                            intent=Intent.SUMMARIZE.value,
+                                            intent=intent.value,
                                             entity=state.entity,
                                             meta={
                                                 "id": article.get("id", "unknown"),
@@ -1113,7 +1157,7 @@ class Orchestrator:
                                 level="ERROR",
                                 event="embedding_failed",
                                 session_id=self._session_id or "demo",
-                                intent=Intent.SUMMARIZE.value,
+                                intent=intent.value,
                                 entity=state.entity,
                                 meta={
                                     "message": f"Failed to generate embedding: {str(e)}",
@@ -1167,7 +1211,7 @@ class Orchestrator:
                             level="ERROR",
                             event="article_processing_failed",
                             session_id=self._session_id or "demo",
-                            intent=Intent.SUMMARIZE.value,
+                            intent=intent.value,
                             entity=state.entity,
                             meta={
                                 "id": article.get("id", "unknown")
@@ -1187,7 +1231,7 @@ class Orchestrator:
                             level="INFO",
                             event="articles_saved",
                             session_id=self._session_id or "demo",
-                            intent=Intent.SUMMARIZE.value,
+                            intent=intent.value,
                             entity=state.entity,
                             meta={"saved_count": len(newly_valid_articles)},
                         )
@@ -1196,7 +1240,7 @@ class Orchestrator:
                             level="ERROR",
                             event="articles_save_failed",
                             session_id=self._session_id or "demo",
-                            intent=Intent.SUMMARIZE.value,
+                            intent=intent.value,
                             entity=state.entity,
                             meta={
                                 "error": str(save_error),
@@ -1213,7 +1257,7 @@ class Orchestrator:
                     level="ERROR",
                     event="summarize_failed",
                     session_id=self._session_id or "demo",
-                    intent=Intent.SUMMARIZE.value,
+                    intent=intent.value,
                     entity=state.entity,
                     meta={"error": str(e)},
                 )
@@ -1232,7 +1276,7 @@ class Orchestrator:
             level="INFO",
             event="summarize_completed",
             session_id=self._session_id or "demo",
-            intent=Intent.SUMMARIZE.value,
+            intent=intent.value,
             entity=state.entity,
             meta={
                 "total_articles": len(final_articles),
@@ -1243,11 +1287,14 @@ class Orchestrator:
         )
 
         state.meta["new_articles"] = len(docs_to_summarize) > 0
+        self._session_mem["last_summaries"] = state.summary
 
         return state
 
     def _n_advisory(self, state: GraphState) -> GraphState:
-        if state.intent != Intent.ADVISE or state.meta.get("needs_clarification"):
+        if state.intent not in {Intent.ADVISE, Intent.HITL} or _needs_clarification(
+            state
+        ):
             self.logger.log(
                 level="INFO",
                 event="advisory_skipped",
@@ -1261,17 +1308,20 @@ class Orchestrator:
         summ_list = state.summary if isinstance(state.summary, list) else []
         hnwi_info = self.storage.get_hnwi_info(state.entity)
 
-        self.logger.log(
-            level="DEBUG",
-            event="advisory_init",
-            session_id=self._session_id or "demo",
-            intent=state.intent.value,
-            entity=state.entity,
-            meta={
-                "summaries_count": len(summ_list),
-                "has_hnwi_info": hnwi_info is not None,
-            },
-        )
+        if state.intent == Intent.HITL:
+            if state.hitl_rerun_reason != HitlRerunReason.RETRIEVER:
+                summ_list = self._session_mem.get("last_summaries", "")
+            else:
+                summ_list = state.summary
+            if not summ_list:
+                self.logger.log(
+                    level="ERROR",
+                    event="advisory_hitl_missing_summaries",
+                    session_id=self._session_id or "demo",
+                    intent=state.intent.value,
+                    meta={"summaries": summ_list},
+                )
+                return state
 
         try:
             self.logger.log(
@@ -1280,15 +1330,19 @@ class Orchestrator:
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
+                meta={
+                    "summaries_count": len(summ_list),
+                    "has_hnwi_info": hnwi_info is not None,
+                },
             )
             hitl_details = (self._session_mem or {}).get("hitl_rerun_details")
             state.signals = self.advisory_advise(
                 summ_list, hnwi_info, hitl_rerun_details=hitl_details
             )
-            if self._session_mem is not None:
-                self._session_mem["last_signals"] = state.signals
-                self._session_mem["hitl_rerun_details"] = None
-            state.insight_id = state.signals["id"]
+
+            self._session_mem["last_signals"] = state.signals
+            self._session_mem["last_insight_id"] = state.signals.get("id", "")
+            self._session_mem["hitl_rerun_details"] = None
 
             self.logger.log(
                 level="DEBUG",
@@ -1322,20 +1376,18 @@ class Orchestrator:
 
     def _n_hitl(self, state: GraphState) -> GraphState:
         """
-        If user supplied HITL inputs (decision/patch), apply them to the current advisory
+        If user supplied HITL inputs (decision), apply them to the current advisory
         signals and persist an 'insight' record (mock-friendly via StorageMCP).
         No defaults; does nothing unless HITL fields are present.
         """
-        if not state.signals and self._session_mem.get("last_signals"):
-            state.signals = self._session_mem["last_signals"]
+        # if not state.signals and self._session_mem.get("last_signals"):
+        #     state.signals = self._session_mem["last_signals"]
         # Only run HITL if there is intent context and something to act on
-        if not (
-            state.intent == Intent.HITL and (state.hitl_decision or state.hitl_patch)
-        ):
+        if not (state.intent == Intent.HITL and (state.hitl_decision)):
             self.logger.log(
                 level="DEBUG",
                 event="hitl_skipped",
-                message="no decision/patch provided",
+                message="no decision provided",
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
@@ -1350,7 +1402,8 @@ class Orchestrator:
             entity=state.entity,
             meta={
                 "decision": state.hitl_decision,
-                "has_patch": state.hitl_patch is not None,
+                "rerun_reason": state.hitl_rerun_reason,
+                "rerun_details": self._session_mem.get("hitl_rerun_details"),
                 "insight_id": state.insight_id,
             },
         )
@@ -1362,57 +1415,74 @@ class Orchestrator:
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
-                meta={"advice_saved": state.signals, "container": "insights"},
             )
-            self._session_mem["hitl_rerun_details"] = ""
-            self._session_mem["hitl_rerun_reason"] = HitlRerunReason.NIL
-            recorded_signals = copy.deepcopy(state.signals)
+
+            recorded_signals = self._session_mem["last_signals"]
             recorded_signals["session_id"] = self._session_id
             self.storage.save_to_container(
                 recorded_signals, "insights", check_duplicate=False
             )
-        elif state.hitl_decision == HitlDecision.RERUN:
-            # Determine the source payload to patch (prefer advisory signals.advice if present)
-            advice = {}
+            self.logger.log(
+                level="DEBUG",
+                event="hitl_saved_advice",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+                meta={"signals_saved": recorded_signals},
+            )
+
+        elif (
+            state.hitl_decision == HitlDecision.RERUN
+            and state.hitl_rerun_reason != HitlRerunReason.NIL
+        ):
             self.logger.log(
                 level="DEBUG",
                 event="hitl_rerun_requested",
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
-                meta={"advice_to_change": state.signals},
+                meta={"reason": state.hitl_rerun_reason},
             )
-            if isinstance(state.signals, dict):
-                advice = (
-                    state.signals.get("advice", {})
-                    if isinstance(state.signals.get("advice"), dict)
-                    else state.signals
-                )
+            # ensure the rerun has the necessary inputs to regenerate
+            # Alias for cleaner reading
+            mem = self._session_mem
+            missing = []
 
-            # Apply shallow patch if provided
-            patched = (
-                self._apply_patch(advice, state.hitl_patch)
-                if state.hitl_patch
-                else advice
-            )
+            # 1. Always check profile
+            if not mem.get("last_profile"):
+                missing.append("last_profile")
 
-            # Update in-memory signals (non-destructive)
-            if isinstance(state.signals, dict):
-                if "advice" in state.signals and isinstance(
-                    state.signals["advice"], dict
-                ):
-                    state.signals["advice"] = patched
-                else:
-                    state.signals = patched
+            # 2. Handle HITL Reruns
+            reason = state.hitl_rerun_reason
+            has_docs = bool(mem.get("last_docs"))
 
-                self.logger.log(
-                    level="INFO",
-                    event="hitl_rerun_applied",
-                    session_id=self._session_id or "demo",
-                    intent=state.intent.value,
-                    entity=state.entity,
-                    meta={"decision": state.hitl_decision.value},
-                )
+            if reason == HitlRerunReason.SUMMARIZER_PHRASING:
+                if not has_docs:
+                    missing.append("last_docs")
+
+            elif reason == HitlRerunReason.ADVISORY_PHRASING:
+                # If summaries are missing, decide fallback based on doc availability
+                if not mem.get("last_summaries"):
+                    # If we have docs, we ask for summaries; if not, we need docs first
+                    missing.append("last_summaries" if has_docs else "last_docs")
+
+            # Assign back to state
+            mem["missing_inputs"] = missing
+            # if isinstance(state.signals, dict):
+            #     advice = (
+            #         state.signals.get("advice", {})
+            #         if isinstance(state.signals.get("advice"), dict)
+            #         else state.signals
+            #     )
+
+            #     self.logger.log(
+            #         level="INFO",
+            #         event="hitl_rerun_applied",
+            #         session_id=self._session_id or "demo",
+            #         intent=state.intent.value,
+            #         entity=state.entity,
+            #         meta={"decision": state.hitl_decision.value},
+            #     )
 
         return state
 
@@ -1429,7 +1499,7 @@ class Orchestrator:
         if state.intent == Intent.SMALL_TALK:
             try:
                 smalltalk_system = (
-                    prompt_template.get("smalltalk_sys_prompt")
+                    prompt_cfg.get("smalltalk_sys_prompt")
                     or "You are a friendly assistant."
                 )
                 if self.llm and hasattr(self.llm, "chat_text"):
@@ -1437,7 +1507,7 @@ class Orchestrator:
                 else:
                     # Fallback string from prompts.yaml
                     reply = (
-                        prompt_template.get("smalltalk_fallback_text")
+                        prompt_cfg.get("smalltalk_fallback_text")
                         or "Hi there! How can I help with news, financials, or advice today?"
                     )
             except Exception as e:
@@ -1452,7 +1522,7 @@ class Orchestrator:
                     exc_info=True,
                 )
                 reply = (
-                    prompt_template.get("smalltalk_fallback_text")
+                    prompt_cfg.get("smalltalk_fallback_text")
                     or "Hi there! How can I help with news, financials, or advice today?"
                 )
             state.rendered = reply
@@ -1511,6 +1581,8 @@ class Orchestrator:
 
         result = {
             "intent": state.intent,
+            "needs_clarification": _needs_clarification(state),
+            "symbol": state.symbol,
             "entity": state.entity,
             "since_days": state.since_days,
             "bullets": bullets,
@@ -1528,11 +1600,11 @@ class Orchestrator:
             session_id=self._session_id or "demo",
             intent=state.intent.value,
             entity=state.entity,
-            meta={
-                "result": result,
-            },
+            meta=truncate_log_payload(
+                {"result": result}, max_str_len=100, max_list_len=3
+            ),
         )
-        state.rendered = render_chat(result)
+        state.rendered = render_chat(result, self.storage)
         self.logger.log(
             level="INFO",
             event="render_completed",
@@ -1548,38 +1620,110 @@ class Orchestrator:
                 else -1,
             },
         )
+        # wipe this
+        self._session_mem["hitl_rerun_details"] = ""
         return state
 
     def _decide_pathing(self, state: GraphState) -> str:
-        if state.intent == Intent.OVERVIEW:
-            return "overview"
-        elif state.intent == Intent.HITL:
+        if state.intent == Intent.HITL:
+            self.logger.log(
+                level="DEBUG",
+                event="router_decided_hitl",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+            )
             return "hitl"
-        elif state.intent in {
-            Intent.NEWS_LOOKUP,
-            Intent.FINANCIAL_LOOKUP,
-            Intent.ADVISE,
-            Intent.SUMMARIZE,
-        } and state.meta.get("needs_clarification"):
-            return "clarify_entity"
+        elif (
+            state.intent
+            in {
+                Intent.NEWS_LOOKUP,
+                Intent.FINANCIAL_LOOKUP,
+                Intent.ADVISE,
+            }
+            and _needs_clarification(state)
+        ) or state.intent == Intent.NIL:
+            self.logger.log(
+                level="DEBUG",
+                event="router_decided_clarify",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+            )
+            return "render"
 
-        return "normal_route"
-
-    def _decide_hitl(self, state: GraphState) -> str:
-        return "render"
-
-    def _terminate_at_retrieve(self, state: GraphState) -> bool:
         self.logger.log(
             level="DEBUG",
-            event="router_decide_retrieve_term",
+            event="router_decided_normal",
             session_id=self._session_id or "demo",
             intent=state.intent.value,
             entity=state.entity,
         )
-        return True if state.intent == Intent.FINANCIAL_LOOKUP else False
+        return "normal_route"
+
+    def _decide_hitl(self, state: GraphState) -> str:
+        """
+        Check state's HitlDecision to direct to the appropriate node.
+        """
+        reason = state.hitl_rerun_reason
+        missing = self._session_mem.get("missing_inputs", None)
+        if state.hitl_decision == HitlDecision.RERUN and reason != HitlRerunReason.NIL:
+            if missing and isinstance(missing, list):
+                if set(missing).intersection({"last_docs", "last_profile"}):
+                    return "rerun_retriever"
+                elif "last_summaries" in missing:
+                    return "rerun_summarizer"
+
+            if reason == HitlRerunReason.RETRIEVER:
+                return "rerun_retriever"
+            if reason == HitlRerunReason.SUMMARIZER_PHRASING:
+                return "rerun_summarizer"
+            elif reason == HitlRerunReason.ADVISORY_PHRASING:
+                return "rerun_advisory"
+
+        return "render"
+
+    def _terminate_at_retrieve(self, state: GraphState) -> bool:
+        """
+        Terminate at retriever node if intent is financial lookup.
+        """
+        if state.intent == Intent.FINANCIAL_LOOKUP:
+            self.logger.log(
+                level="DEBUG",
+                event="router_decided_retrieve_term",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+            )
+            return True
+
+        self.logger.log(
+            level="DEBUG",
+            event="router_decided_retrieve_continue",
+            session_id=self._session_id or "demo",
+            intent=state.intent.value,
+            entity=state.entity,
+        )
+        return False
 
     def _terminate_at_summarize(self, state: GraphState) -> bool:
-        return True if state.intent in {Intent.NEWS_LOOKUP, Intent.SUMMARIZE} else False
+        if state.intent == Intent.NEWS_LOOKUP:
+            self.logger.log(
+                level="DEBUG",
+                event="router_decided_summarize_continue",
+                session_id=self._session_id or "demo",
+                intent=state.intent.value,
+                entity=state.entity,
+            )
+            return True
+        self.logger.log(
+            level="DEBUG",
+            event="router_decide_summarize_term",
+            session_id=self._session_id or "demo",
+            intent=state.intent.value,
+            entity=state.entity,
+        )
+        return False
 
     # --------------------------
     # Public API
@@ -1598,8 +1742,7 @@ class Orchestrator:
     def _build_graph(self):
         g = StateGraph(GraphState)
         g.add_node(Node.ROUTE.value, self._n_route)
-        g.add_node(Node.CLARIFY.value, self._n_clarify_entity)
-        g.add_node(Node.OVERVIEW.value, self._n_overview)
+        # g.add_node(Node.OVERVIEW.value, self._n_overview)
         g.add_node(Node.RETRIEVE.value, self._n_retrieve)
         g.add_node(Node.SUMMARIZE.value, self._n_summarize)
         g.add_node(Node.ADVISORY.value, self._n_advisory)
@@ -1613,13 +1756,11 @@ class Orchestrator:
             self._decide_pathing,
             {
                 "normal_route": Node.RETRIEVE.value,
-                "advise_source_go_ahead": Node.ADVISORY.value,
-                "clarify_entity": Node.CLARIFY.value,
-                "overview": Node.OVERVIEW.value,
+                "render": Node.RENDER.value,
                 "hitl": Node.HITL.value,
             },
         )
-        g.add_edge(Node.OVERVIEW.value, Node.RENDER.value)
+        # g.add_edge(Node.OVERVIEW.value, Node.RENDER.value)
         g.add_conditional_edges(
             Node.RETRIEVE.value,  # current node
             self._terminate_at_retrieve,  # routing function
@@ -1630,7 +1771,7 @@ class Orchestrator:
             self._terminate_at_summarize,  # routing function
             {True: Node.RENDER.value, False: Node.ADVISORY.value},
         )
-        g.add_edge(Node.ADVISORY.value, Node.HITL.value)
+        g.add_edge(Node.ADVISORY.value, Node.RENDER.value)
         g.add_conditional_edges(
             Node.HITL.value,
             self._decide_hitl,
@@ -1669,7 +1810,13 @@ class Orchestrator:
         docs_count = (
             len(out.get("docs", [])) if isinstance(out.get("docs", []), list) else 0
         )
-        summary = out.get("summary", {})
+        summary = out.get("summary")
+        # SAFETY CHECK: If summary is a list, assume it IS the list of bullets
+        if isinstance(summary, list):
+            summary = {"bullets": summary}
+        elif not isinstance(summary, dict):
+            # If it's None or a string, default to empty dict
+            summary = {}
         signals = out.get("signals", {})
         rendered = out.get("rendered")
         intent = out.get("intent", "")
@@ -1685,21 +1832,24 @@ class Orchestrator:
             session_id=self._session_id or "demo",
             intent=state.intent.value,
             entity=state.entity,
-            meta={"sm": self._session_mem},
+            meta=truncate_log_payload(
+                {"sm": self._session_mem}, max_str_len=100, max_list_len=3
+            ),
         )
         # Track last intent/entity for follow-up turns
         self._session_mem["last_intent"] = intent.value
         self._session_mem["last_entity"] = entity
         self._session_mem["last_time_window"] = since_days
-        if signals:
-            self._session_mem["last_signals"] = signals
+
         self.logger.log(
             level="DEBUG",
             event="session_mem_after",
             session_id=self._session_id or "demo",
             intent=state.intent.value,
             entity=state.entity,
-            meta={"sm": self._session_mem},
+            meta=truncate_log_payload(
+                {"sm": self._session_mem}, max_str_len=100, max_list_len=3
+            ),
         )
         self.sessions.set(session_id, self._session_mem, ttl_seconds=self._ttl)
 
@@ -1732,104 +1882,6 @@ class Orchestrator:
             },
         }
 
-    # ---- Eval helpers ----
-    # def route_only(
-    #     self,
-    #     text: str,
-    #     session_id: str = "demo",
-    #     use_llm: Optional[bool] = None,
-    # ) -> Dict[str, Any]:
-    #     """
-    #     Run intent routing only. No retrieval, summarization, or advisory.
-    #     Returns a dict with intent, slots, and needs_clarification exactly
-    #     as your router would emit (including follow-up HITL guardrail).
-    #     """
-    #     self._session_id = session_id
-    #     # load existing session memory (for follow-ups)
-    #     self._session_mem = self.sessions.get(session_id) or {}
-
-    #     # Choose router
-    #     routed = None
-    #     router_allows_llm = self.cfg.get("routing", {}).get("use_llm", True)
-    #     use_llm_effective = router_allows_llm if use_llm is None else bool(use_llm)
-
-    #     if use_llm_effective and self.llm:
-    #         try:
-    #             routed = llm_route(
-    #                 self.llm,
-    #                 text,
-    #                 prev_intent=(self._session_mem or {}).get("last_intent"),
-    #                 prev_entity=(self._session_mem or {}).get("last_entity"),
-    #             )
-    #         except LLMError:
-    #             routed = None
-
-    #     self.logger.log(
-    #         level="INFO",
-    #         event="route_only_completed",
-    #         session_id=self._session_id or "demo",
-    #         intent=routed.get("intent", Intent.NIL.value),
-    #         meta={"output": routed},
-    #     )
-
-    #     # ---- Normalize slots to the expected schema
-    #     slots = dict(routed.get("slots") or {})
-    #     slots.setdefault("entity", "")
-    #     slots.setdefault("symbol", "")
-    #     tw = dict(slots.get("time_window") or {})
-    #     tw.setdefault("since_days", self.cfg["defaults"]["time_window_days"])
-    #     slots["time_window"] = tw
-    #     hitl = dict(slots.get("hitl") or {})
-    #     hitl.setdefault("decision", "")
-    #     hitl.setdefault("patch", "")
-    #     hitl.setdefault("insight_id", "")
-    #     slots["hitl"] = hitl
-
-    #     # Update memory with just what routing would store
-    #     intent = routed.get("intent") or ""
-    #     entity = slots.get("entity") or ""
-
-    #     # only persist entity if non-empty
-    #     if entity:
-    #         self._session_mem["entity"] = entity
-    #     self._session_mem["last_intent"] = intent.value
-    #     self._session_mem["last_entity"] = entity or self._session_mem.get(
-    #         "last_entity"
-    #     )
-
-    #     self.sessions.set(session_id, self._session_mem, ttl_seconds=self._ttl)
-
-    #     return {
-    #         "intent": intent,
-    #         "slots": slots,
-    #         "needs_clarification": bool(routed.get("needs_clarification", False)),
-    #     }
-
-    # def route_only_batch(
-    #     self,
-    #     prompts: List[str],
-    #     session_id: str = "eval",
-    #     use_llm: Optional[bool] = None,
-    # ) -> List[Dict[str, Any]]:
-    #     """
-    #     Batch router: returns [{prompt, intent, slots, needs_clarification}]
-    #     Uses one shared session_id to allow follow-up guardrails to trigger
-    #     (good for testing HITL follow-up detection). For independent prompts,
-    #     pass unique session_ids per prompt.
-    #     """
-    #     results: List[Dict[str, Any]] = []
-    #     for p in prompts:
-    #         r = self.route_only(p, session_id=session_id, use_llm=use_llm)
-    #         results.append(
-    #             {
-    #                 "prompt": p,
-    #                 "intent": r["intent"],
-    #                 "slots": r["slots"],
-    #                 "needs_clarification": r["needs_clarification"],
-    #             }
-    #         )
-    #     return results
-
 
 def main():
     ap = argparse.ArgumentParser()
@@ -1842,10 +1894,10 @@ def main():
     ap.add_argument("--render", choices=["chat", "json"], default="chat")
     args = ap.parse_args()
 
-    mcp_cfg = load_yaml(args.mcp)
-    orch_cfg = load_yaml(args.orch)
-    routes_cfg = load_yaml(args.routes)
-    llm_cfg = load_yaml(args.llm)
+    # mcp_cfg = load_yaml(args.mcp)
+    # orch_cfg = load_yaml(args.orch)
+    # routes_cfg = load_yaml(args.routes)
+    # llm_cfg = load_yaml(args.llm)
 
     app = Orchestrator(mcp_cfg, orch_cfg, routes_cfg, llm_cfg)
     try:

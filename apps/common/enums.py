@@ -3,7 +3,6 @@ from enum import Enum
 
 class HitlDecision(str, Enum):
     APPROVE = "approve"
-    REJECT = "reject"
     RERUN = "rerun"
     NIL = ""
 
@@ -13,19 +12,16 @@ class Intent(str, Enum):
     NEWS_LOOKUP = "news_lookup"
     FINANCIAL_LOOKUP = "financial_lookup"
     OVERVIEW = "overview"
-    SUMMARIZE = "summarize"
+    # SUMMARIZE = "summarize"
     ADVISE = "advisory_query"
     HITL = "hitl"
     NIL = ""
 
 
 class HitlRerunReason(str, Enum):
-    GENERIC = "generic"  # adjust timeframe to 10 days, num_sources += 10?
-    DIFF_SOURCE = "change_source"  # use a different api?
-    TIMEFRAME = "change_timeframe"  # increase/decrease since_days accordingly
-    ADJUST_SCOPE = (
-        "adjust_scope"  # include/exclude sources about <>, use more/less sources
-    )
+    RETRIEVER = "retriever"
+    SUMMARIZER_PHRASING = "summarizer_phrasing"
+    ADVISORY_PHRASING = "advisory_phrasing"
     NIL = ""
 
 
