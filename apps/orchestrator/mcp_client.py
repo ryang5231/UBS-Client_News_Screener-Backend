@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import logging
+import selectors
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
 from typing import Any, Dict, Optional
@@ -143,18 +144,27 @@ class MCPProcess:
             proc.stdin.flush()
 
             # Read response (Blocking call)
-            line = proc.stdout.readline()
+            sel = selectors.DefaultSelector()
+            sel.register(proc.stdout, selectors.EVENT_READ)
 
-            self.logger.log(
-                level="DEBUG",
-                event=f"mcp_client_{self.name}_output",
-                intent="mcp_rpc",
-                message=f"MCPProcess.rpc RAW STDOUT from {self.name}:",
-                entity=None,
-                meta=truncate_log_payload(
-                    {"result": line}, max_str_len=100, max_list_len=3
-                ),
-            )
+            try:
+                events = sel.select(timeout=timeout)
+                if not events:
+                    # Timeout reached
+                    self.logger.log(
+                        level="ERROR",
+                        event=f"mcp_client_{self.name}_timeout",
+                        intent="mcp_rpc",
+                        message=f"{self.name}: RPC timed out after {timeout}s",
+                        entity=None,
+                    )
+                    raise MCPToolError(f"{self.name}: RPC timed out after {timeout}s")
+
+                # If we are here, data is ready to be read
+                line = proc.stdout.readline()
+
+            finally:
+                sel.close()
 
             if not line.strip():
                 # Process returned empty string? check stderr safely
