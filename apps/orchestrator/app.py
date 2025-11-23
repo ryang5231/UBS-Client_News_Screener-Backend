@@ -198,9 +198,25 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
     if intent == Intent.NEWS_LOOKUP:
         if storage and entity != "the subject":
             try:
-                articles = storage.get_recent_articles(
+                result = storage.get_recent_articles(
                     person=entity, recent_days=since_days, last_scrape_hours=24
                 )
+
+                # Check if we got the new format (dictionary with items)
+                if isinstance(result, dict) and "items" in result:
+                    articles = result["items"]
+                    are_recent = result.get("are_recent", True)
+                    response["meta"]["are_articles_recent"] = are_recent
+
+                    if not are_recent and articles:
+                        response["meta"]["message"] = (
+                            f"No recent news found for {entity} in the last {since_days} days. "
+                            "Showing older articles instead."
+                        )
+                else:
+                    # Fallback for old format (just a list)
+                    articles = result or []
+                    response["meta"]["are_articles_recent"] = bool(articles)
 
                 if articles:
                     response["articles"] = [
@@ -208,22 +224,27 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
                             "title": article.get("title", ""),
                             "summary": article.get("summary", ""),
                             "url": article.get("url", ""),
-                            "publishedAt": article.get("publishedAt", ""),
+                            "publish_date": article.get("publish_date", ""),
                             "source": article.get("source", ""),
                             "similar_articles": article.get("similar_articles", ""),
                             "fact_check": article.get("fact_check", ""),
+                            "is_recent": article.get("is_recent", True),
                         }
                         for article in articles
                     ]
                     response["meta"]["data_source"] = "mcp_storage"
                 else:
-                    # No recent articles found
+                    # No articles found at all
                     response["articles"] = []
                     response["meta"]["data_source"] = "mcp_storage"
-                    response["message"] = (
-                        f"No recent news found for {entity} in the last {since_days} days."
-                    )
+                    response["meta"]["are_articles_recent"] = False
+                    response["message"] = f"No news found for {entity}."
 
+                return response
+
+            except Exception as e:
+                logging.error(f"Error in NEWS_LOOKUP: {str(e)}")
+                response["message"] = "An error occurred while fetching news."
                 return response
 
             except Exception as e:
@@ -1301,7 +1322,7 @@ class Orchestrator:
             entity=state.entity,
             meta={
                 "summaries_count": len(summ_list),
-                "has_hnwi_info": hnwi_info is not None,
+                "has_hnwi_info": hnwi_info,
             },
         )
 

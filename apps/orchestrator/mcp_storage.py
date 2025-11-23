@@ -359,21 +359,22 @@ class StorageMCP:
 
     def get_recent_articles(
         self, person: str, recent_days: int = 7, last_scrape_hours: int = 24
-    ) -> list[dict]:
+    ) -> dict[str, Any]:
         """
         Retrieve articles for a person if the last scrape was within a given timeframe,
-        filtering by UNIX timestamp.
+        filtering by UNIX timestamp. If no recent articles are found, returns the top 4 most recent articles.
 
         :param person: Name of the person
         :param recent_days: How many days back to return articles
         :param last_scrape_hours: How recent the last scrape should be to consider cached articles
-        :return: List of articles or empty list if last scrape is older
+        :return: List of articles or top 4 most recent articles if no recent ones found
         """
         container = self.db.get_container_client("articles")
 
         now_ts = int(datetime.now(timezone.utc).timestamp())
         threshold_ts = now_ts - (recent_days * 24 * 60 * 60)
 
+        # First try to get recent articles
         query = """
         SELECT *
         FROM c
@@ -385,30 +386,41 @@ class StorageMCP:
             {"name": "@person", "value": person},
             {"name": "@threshold", "value": threshold_ts},
         ]
+
         try:
             items = list(
                 container.query_items(
                     query=query, parameters=params, enable_cross_partition_query=True
                 )
             )
+
+            # If we found recent articles, return them
+            if items:
+                return {"items": items, "are_recent": True, "total": len(items)}
+
+            # If no recent articles, get the top 4 most recent articles regardless of date
+            all_time_query = """
+            SELECT TOP 4 *
+            FROM c
+            WHERE c.person = @person
+            ORDER BY c.publish_date DESC
+            """
+            all_time_params = [{"name": "@person", "value": person}]
+
+            items = list(
+                container.query_items(
+                    query=all_time_query,
+                    parameters=all_time_params,
+                    enable_cross_partition_query=True,
+                )
+            )
+            return {"items": items, "are_recent": False, "total": len(items)}
+
         except exceptions.CosmosHttpResponseError as e:
             self.logger.error(
-                f"[cosmos_error_container_query] Failed to query recent articles: {e}"
+                f"[cosmos_error_container_query] Failed to query articles: {e}"
             )
-            return []
-
-        if not items:
-            return []
-
-        """ # Check last scrape (latest article)
-        last_scrape_ts = items[0]["publish_date"]
-        if last_scrape_hours is not None:
-            max_age_seconds = last_scrape_hours * 3600
-            if now_ts - last_scrape_ts > max_age_seconds:
-                # Last scrape is too old
-                return [] """
-
-        return items
+            return {"items": [], "are_recent": False, "total": 0}
 
     def get_hnwi_info(self, person: str) -> dict[str, Any]:
         """
