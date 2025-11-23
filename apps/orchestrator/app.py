@@ -392,18 +392,25 @@ class Orchestrator:
     # MCP wrappers
     # --------------------------
     def retriever_search(
-        self, entity: str, since_days: int, limit: Optional[int] = None
+        self,
+        entity: str,
+        since_days: int,
+        hitl_search_terms: str = "",
+        limit: Optional[int] = None,
     ):
         method = self.cfg["tools"]["retriever"]["news_search"]
         params = {
             "people": entity,
             "source": "all",
             "limit": limit or 3,
+            "hitl_search_terms": hitl_search_terms,
             "since_days": since_days,  # NEW: pass timeframe through
             "debug": True,
         }
 
-        result = self.registry.call("retriever", method, params)
+        timeout = mcp_cfg["servers"]["retriever"]["timeout_sec"]
+
+        result = self.registry.call("retriever", method, params, timeout=timeout)
         self.logger.log(
             level="INFO",
             event="news_retrieved",
@@ -429,7 +436,8 @@ class Orchestrator:
         params = {"symbol": symbol.upper().strip()}
 
         try:
-            result = self.registry.call("retriever", method, params)
+            timeout = mcp_cfg["retriever"]["timeout_sec"]
+            result = self.registry.call("retriever", method, params, timeout=timeout)
             self.logger.log(
                 level="INFO",
                 event="financial_retrieved",
@@ -475,6 +483,7 @@ class Orchestrator:
     def summarizer_summarize(
         self, docs: List[Dict[str, Any]], hitl_instructions: str, max_bullets: int
     ):
+        timeout = mcp_cfg["servers"]["summarizer"]["timeout_sec"]
         method = self.cfg["tools"]["summarizer"]["summarize"]
         return self.registry.call(
             "summarizer",
@@ -484,6 +493,7 @@ class Orchestrator:
                 "hitl_instructions": hitl_instructions,
                 "max_bullets": max_bullets,
             },
+            timeout=timeout,
         )
 
     def advisory_advise(
@@ -494,6 +504,7 @@ class Orchestrator:
     ):
         """Call advisory MCP to generate advice based on the summary and HNWI profile."""
         method = self.cfg["tools"]["advisory"]["advise"]
+        timeout = mcp_cfg["servers"]["advisory"]["timeout_sec"]
         return self.registry.call(
             "advisory",
             method,
@@ -502,17 +513,13 @@ class Orchestrator:
                 "hnwi_info": hnwi_info,
                 "hitl_rerun_details": hitl_rerun_details,
             },
+            timeout=timeout,
         )
 
     # --------------------------
     # Graph nodes
     # --------------------------
     def _n_route(self, state: GraphState) -> GraphState:
-        # prev_intent = (self._session_mem or {}).get()
-        # prev_entity = (self._session_mem or {}).get()
-        # time_window = (self._session_mem or {}).get()
-        # prev_needs_clarification = (self._session_mem or {}).get()
-        # prev_multiple_entities = (self._session_mem or {}).get()
         previous_context: Dict[str, Any] = {}
         previous_ctx_keys = [
             "last_intent",
@@ -520,8 +527,6 @@ class Orchestrator:
             "time_window",
             "needs_clarification",
             "multiple_entities",
-            "last_insight_id",
-            "last_docs",
         ]
         if self._session_mem:
             for key in previous_ctx_keys:
@@ -756,7 +761,8 @@ class Orchestrator:
         - For financial_lookup, call financial retriever and persist.
         - For news/advisory/summarize, try Cosmos first then retriever MCP.
         """
-        if state.intent == Intent.SMALL_TALK:
+        intent = state.intent
+        if intent == Intent.SMALL_TALK:
             self.logger.log(
                 level="INFO",
                 event="retrieve_skipped_smalltalk",
@@ -764,11 +770,11 @@ class Orchestrator:
                 intent=state.intent.value,
             )
             return state
-        if not state.intent or not (state.entity or state.symbol):
+        if not intent or not (state.entity or state.symbol):
             return state
 
         # --- Financial lookup flow ---
-        if state.intent == Intent.FINANCIAL_LOOKUP:
+        if intent == Intent.FINANCIAL_LOOKUP:
             raw_response = self.retriever_financials(state.symbol)
 
             self.logger.log(
@@ -794,12 +800,17 @@ class Orchestrator:
             return state
 
         # --- News / Advisory / Summarize flow ---
-        if state.intent in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE}:
+        hitl_decision = state.hitl_decision
+        hitl_reason = state.hitl_rerun_reason
+        if intent in {Intent.NEWS_LOOKUP, Intent.ADVISE, Intent.SUMMARIZE} or (
+            intent == Intent.HITL
+            and hitl_decision == HitlDecision.RERUN
+            and hitl_reason == HitlRerunReason.RETRIEVER
+        ):
             # 1) Try Cosmos DB first
             self.logger.log(
                 level="DEBUG",
-                event="retrieve_cosmos_articles_check",
-                message="Checking Cosmos DB for container: articles",
+                event="retrieve_invoke_search",
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
             )
@@ -808,8 +819,14 @@ class Orchestrator:
             ) """
 
             # 2) Fall back to retriever MCP
+            hitl_search_terms = ""
+            if intent == Intent.HITL:
+                hitl_search_terms = self._session_mem["hitl_rerun_details"]
             raw_response = self.retriever_search(
-                state.entity, state.since_days, limit=None
+                state.entity,
+                state.since_days,
+                hitl_search_terms=hitl_search_terms,
+                limit=None,
             )
 
             self.logger.log(
@@ -1593,6 +1610,8 @@ class Orchestrator:
                 elif "last_summaries" in missing:
                     return "rerun_summarizer"
 
+            if reason == HitlRerunReason.RETRIEVER:
+                return "rerun_retriever"
             if reason == HitlRerunReason.SUMMARIZER_PHRASING:
                 return "rerun_summarizer"
             elif reason == HitlRerunReason.ADVISORY_PHRASING:

@@ -138,21 +138,24 @@ orchestrator_sys_prompt: |
   }}
 
   Examples:
-  User: "recent news about X" => User:"news_lookup", "entity":"X"
+  User: "recent news about X" => "intent": "news_lookup", "entity": "X"
   User: "financials for SYMBOL" or "EBITDA/cash flow for SYMBOL" => "intent":"financial_lookup", symbol:"SYMBOL"
-  User: "interests/opportunities/reinvestment/advice on ..." => "intent":"advisory_query".
-  User: <expressing approval, or asking to rerun, refocus or change news sources, news summaries or advice> => "intent": "hitl".
-  User: <asking for an overview or summary on the advice given so far> => "intent": 'overview'
+  User: "advice/insights on X" => "intent":"advisory_query", "entity": "X"
+  User: <expresses approval or asking for no change on generated advice> => "intent": "hitl".
+  User: <asks to rerun/refocus/change news sources, news summaries or advice> => "intent": "hitl".
+  User: <asks for an overview or summary on the advice given so far> => "intent": "overview".
 
   Rules:
   - The intent can be one of: "news_lookup", "financial_lookup", "advisory_query", "summarize", "hitl", "overview" or "smalltalk".
   - Do not fabricate "intent". If there is no clear match, set "intent": "smalltalk".
-  - If the entity/symbol is not mentioned or misspelt, and the intent is not "hitl", "overview" or "smalltalk", set "needs_clarification": True.
+  - Correct any misspellings in entity or symbol.
+  - If the entity/symbol is not mentioned or misspelt after self-correction, and the intent is not "hitl", "overview" or "smalltalk",
+    strictly set "needs_clarification": True.
   - If multiple entities are mentioned or the entity's name could mean multiple possible individuals/companies,
     set "needs_clarification": True and "multiple_entities": True.
   - If the previous output had "needs_clarification": True and "multiple_entities": True and the entity is now unambiguous,
     append a unique defining feature behind the entity's name to aid with identification.
-  - Use the context provided (such as previous intent and entity) to help you understand the user's motivation.
+  - Use the context provided to help you understand the user's motivation.
   - Respond with valid JSON only, no extra text.
 
 hitl_sys_prompt: |

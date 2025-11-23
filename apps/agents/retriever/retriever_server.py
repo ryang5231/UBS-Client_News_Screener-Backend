@@ -14,6 +14,7 @@ def retrieve_news(params):
     """
     people = normalize_people(params.get("people", ""))
     source = params.get("source", "all")
+    hitl_search_terms = params.get("hitl_search_terms", "")
     limit = params.get("limit", ingest_config.MAX_PER_PERSON)
     debug = params.get("debug", False)
 
@@ -22,6 +23,7 @@ def retrieve_news(params):
             people=people,
             per_person_limit=limit,
             delay_s=ingest_config.DEFAULT_DELAY_S,
+            hitl_search_terms=hitl_search_terms,
             source=source,
             debug=debug,
             no_filter=params.get("no_filter", False),
