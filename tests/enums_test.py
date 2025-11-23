@@ -19,28 +19,24 @@ class TestHitlDecisionEnum:
     def test_hitl_decision_values(self):
         """Test that HitlDecision has correct values"""
         assert HitlDecision.APPROVE == "approve"
-        assert HitlDecision.REJECT == "reject"
         assert HitlDecision.RERUN == "rerun"
         assert HitlDecision.NIL == ""
 
     def test_hitl_decision_is_string_enum(self):
         """Test that HitlDecision is a string enum"""
         assert isinstance(HitlDecision.APPROVE, str)
-        assert isinstance(HitlDecision.REJECT, str)
         assert isinstance(HitlDecision.RERUN, str)
 
     def test_hitl_decision_membership(self):
         """Test membership checks for HitlDecision"""
         assert "approve" in [e.value for e in HitlDecision]
-        assert "reject" in [e.value for e in HitlDecision]
         assert "rerun" in [e.value for e in HitlDecision]
 
     def test_hitl_decision_iteration(self):
         """Test that we can iterate over HitlDecision"""
         decisions = list(HitlDecision)
-        assert len(decisions) == 4
+        assert len(decisions) == 3
         assert HitlDecision.APPROVE in decisions
-        assert HitlDecision.REJECT in decisions
         assert HitlDecision.RERUN in decisions
         assert HitlDecision.NIL in decisions
 
@@ -57,10 +53,10 @@ class TestIntentEnum:
     def test_intent_values(self):
         """Test that Intent has correct values"""
         assert Intent.SMALL_TALK == "smalltalk"
+        assert Intent.OVERVIEW == "overview"
         assert Intent.FINANCIAL_LOOKUP == "financial_lookup"
         assert Intent.ADVISE == "advisory_query"
         assert Intent.NEWS_LOOKUP == "news_lookup"
-        assert Intent.SUMMARIZE == "summarize"
         assert Intent.HITL == "hitl"
         assert Intent.NIL == ""
 
@@ -69,6 +65,9 @@ class TestIntentEnum:
         assert isinstance(Intent.NEWS_LOOKUP, str)
         assert isinstance(Intent.FINANCIAL_LOOKUP, str)
         assert isinstance(Intent.ADVISE, str)
+        assert isinstance(Intent.OVERVIEW, str)
+        assert isinstance(Intent.SMALL_TALK, str)
+        assert isinstance(Intent.HITL, str)
 
     def test_intent_membership(self):
         """Test membership checks for Intent"""
@@ -76,12 +75,14 @@ class TestIntentEnum:
         assert "news_lookup" in intents_values
         assert "financial_lookup" in intents_values
         assert "advisory_query" in intents_values
-        assert "summarize" in intents_values
+        assert "hitl" in intents_values
+        assert "overview" in intents_values
+        assert "smalltalk" in intents_values
 
     def test_intent_count(self):
         """Test that we have all expected intents"""
         intents = list(Intent)
-        assert len(intents) == 8  # 7 intents + NIL
+        assert len(intents) == 7  # 6 intents + NIL
 
     def test_intent_by_name(self):
         """Test accessing intents by name"""
@@ -111,31 +112,25 @@ class TestHitlRerunReasonEnum:
 
     def test_hitl_rerun_reason_values(self):
         """Test that HitlRerunReason has correct values"""
-        assert HitlRerunReason.GENERIC == "generic"
-        assert HitlRerunReason.DIFF_SOURCE == "change_source"
-        assert HitlRerunReason.TIMEFRAME == "change_timeframe"
-        assert HitlRerunReason.ADJUST_SCOPE == "adjust_scope"
+        assert HitlRerunReason.RETRIEVER == "retriever"
+        assert HitlRerunReason.SUMMARIZER_PHRASING == "summarizer_phrasing"
+        assert HitlRerunReason.ADVISORY_PHRASING == "advisory_phrasing"
         assert HitlRerunReason.NIL == ""
 
     def test_hitl_rerun_reason_is_string_enum(self):
         """Test that HitlRerunReason is a string enum"""
-        assert isinstance(HitlRerunReason.GENERIC, str)
-        assert isinstance(HitlRerunReason.DIFF_SOURCE, str)
+        assert isinstance(HitlRerunReason.RETRIEVER, str)
+        assert isinstance(HitlRerunReason.SUMMARIZER_PHRASING, str)
+        assert isinstance(HitlRerunReason.ADVISORY_PHRASING, str)
 
     def test_hitl_rerun_reason_iteration(self):
         """Test iterating over HitlRerunReason"""
         reasons = list(HitlRerunReason)
-        assert len(reasons) == 5
-        assert HitlRerunReason.GENERIC in reasons
-        assert HitlRerunReason.DIFF_SOURCE in reasons
-
-    def test_hitl_rerun_reason_descriptions(self):
-        """Test that enum values have meaningful names"""
-        # Based on comments in the original code
-        assert HitlRerunReason.GENERIC == "generic"
-        assert HitlRerunReason.DIFF_SOURCE == "change_source"
-        assert HitlRerunReason.TIMEFRAME == "change_timeframe"
-        assert HitlRerunReason.ADJUST_SCOPE == "adjust_scope"
+        assert len(reasons) == 4
+        assert HitlRerunReason.RETRIEVER in reasons
+        assert HitlRerunReason.SUMMARIZER_PHRASING in reasons
+        assert HitlRerunReason.ADVISORY_PHRASING in reasons
+        assert HitlRerunReason.NIL in reasons
 
 
 class TestCosmosContainerEnum:
@@ -205,7 +200,7 @@ class TestEnumInteractions:
         """Test that non-NIL values are truthy"""
         assert HitlDecision.APPROVE
         assert Intent.NEWS_LOOKUP
-        assert HitlRerunReason.GENERIC
+        assert HitlRerunReason.RETRIEVER
 
 
 class TestEnumEdgeCases:
