@@ -345,6 +345,9 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
                 "meta": {"timestamp": datetime.now(timezone.utc).isoformat()},
             }
 
+    if not lines:
+        return "Which person/company do you mean? (e.g., 'recent news about Jensen Huang, last 7 days')"
+
     return "\n".join(lines)
 
 

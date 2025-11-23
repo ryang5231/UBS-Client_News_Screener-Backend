@@ -29,7 +29,7 @@ servers:
         - httpx
         - urllib3.connectionpool
         - azure.core.pipeline.policies.http_logging_policy
-    timeout_sec: 150
+    timeout_sec: 180
 
   advisory:
     enabled: true
