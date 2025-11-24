@@ -4,11 +4,12 @@ import subprocess
 import logging
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 import sys
 import time
 import ctypes
 from ctypes import wintypes
+import httpx
 from apps.common.paths import ensure_apps_in_path
 from dotenv import load_dotenv
 from apps.common.log_tools import truncate_log_payload
@@ -24,6 +25,74 @@ if sys.platform == "win32":
 
 class MCPToolError(Exception):
     pass
+
+
+class MCPHttpClient:
+    def __init__(self, name: str, url: str):
+        self.name = name
+        self.url = url.rstrip("/")
+        self.client = httpx.Client(timeout=120.0)
+        log_cfg = mcp_log_cfg.get("mcp_client", {})
+
+        cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
+        cosmos_key = os.getenv("COSMOS_KEY", "")
+        cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
+        storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
+
+        level_str = log_cfg.get("level").upper() or "INFO"
+        logging_level = getattr(logging, level_str, logging.INFO)
+        ignored_loggers = log_cfg.get("ignored_loggers") or []
+        log_container = log_cfg.get("azure_container") or "logs"
+
+        self.logger = LoggerMCP(
+            storage=storage,
+            container=log_container,
+            level=logging_level,
+            ignored_loggers=ignored_loggers,
+        )
+
+    def start(self):
+        # HTTP services don't need "starting" from the client side
+        pass
+
+    def stop(self):
+        try:
+            self.client.close()
+        except Exception as e:
+            self.logger.log(
+                level="WARNING",
+                event="stop",
+                intent="mcp_stop",
+                message=f"Could not terminate client '{self.name}': {e}",
+                entity=None,
+            )
+
+    def rpc(self, method: str, params: Dict[str, Any], timeout: float = 120.0) -> Any:
+        endpoint = f"{self.url}/{method}"
+
+        try:
+            # Call the FastAPI endpoint
+            resp = self.client.post(endpoint, json=params, timeout=timeout)
+
+            if resp.status_code != 200:
+                # Try to parse error message from server
+                try:
+                    err_msg = resp.json().get("detail", resp.text)
+                except Exception:
+                    err_msg = resp.text
+                    raise MCPToolError(
+                        f"{self.name} HTTP {resp.status_code}: {err_msg}"
+                    )
+
+            data = resp.json()
+
+            # Return the inner 'result' if present (Standardizing output)
+            return data.get("result", data)
+
+        except httpx.TimeoutException:
+            raise MCPToolError(f"{self.name} timed out after {timeout}s")
+        except httpx.RequestError as e:
+            raise MCPToolError(f"{self.name} connection failed: {str(e)}")
 
 
 class MCPProcess:
@@ -369,21 +438,19 @@ class MCPProcess:
 
 class MCPRegistry:
     def __init__(self):
-        self.procs: Dict[str, MCPProcess] = {}
+        # Store both types of clients here
+        self.clients: Dict[str, Union[MCPProcess, MCPHttpClient]] = {}
 
-        # --- Logger setup ---
+        # Logger setup (keep your existing code)
         cosmos_url = os.getenv("COSMOS_ENDPOINT", "")
         cosmos_key = os.getenv("COSMOS_KEY", "")
         cosmos_db_name = os.getenv("COSMOSDB_NAME", "")
         storage = StorageMCP(cosmos_url, cosmos_key, cosmos_db_name)
-
         log_cfg = mcp_log_cfg.get("mcp_client", {})
-
         level_str = log_cfg.get("level").upper() or "INFO"
         logging_level = getattr(logging, level_str, logging.INFO)
         ignored_loggers = log_cfg.get("ignored_loggers") or []
         log_container = log_cfg.get("azure_container") or "logs"
-
         self.logger = LoggerMCP(
             storage=storage,
             container=log_container,
@@ -391,58 +458,58 @@ class MCPRegistry:
             ignored_loggers=ignored_loggers,
         )
 
-    def register(
+    def register_stdio(
         self,
         name: str,
         cmd: list[str],
         env: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
     ) -> None:
+        """Register a subprocess-based agent"""
         self.logger.log(
             level="DEBUG",
-            event="mcp_register",
-            intent=f"mcp_reg_{name}",
-            message=f"Registering MCP server '{name}' with cmd={cmd} cwd={cwd}",
-            entity=None,
+            event="mcp_register_stdio",
+            message=f"Registering STDIO server '{name}'",
         )
-        self.procs[name] = MCPProcess(name, cmd, env, cwd)
+        self.clients[name] = MCPProcess(name, cmd, env, cwd)
+
+    def register_http(self, name: str, url: str) -> None:
+        """Register an HTTP-based agent"""
+        self.logger.log(
+            level="DEBUG",
+            event="mcp_register_http",
+            message=f"Registering HTTP server '{name}' at {url}",
+        )
+        self.clients[name] = MCPHttpClient(name, url)
 
     def start_all(self) -> None:
         self.logger.log(
-            level="DEBUG",
-            event="mcp_start_all",
-            intent="mcp_reg",
-            message="Starting all MCP processes..",
-            entity=None,
+            level="DEBUG", event="mcp_start_all", message="Starting all MCP clients.."
         )
-        for p in self.procs.values():
-            p.start()
+        for c in self.clients.values():
+            c.start()
 
     def stop_all(self) -> None:
         self.logger.log(
-            level="DEBUG",
-            event="mcp_stop_all",
-            intent="mcp_reg",
-            message="Stopping all MCP processes..",
-            entity=None,
+            level="DEBUG", event="mcp_stop_all", message="Stopping all MCP clients.."
         )
-        for p in self.procs.values():
-            p.stop()
+        for c in self.clients.values():
+            c.stop()
 
     def call(
         self, name: str, method: str, params: Dict[str, Any], timeout: float = 30.0
     ) -> Any:
-        if name not in self.procs:
+        if name not in self.clients:
             raise MCPToolError(f"unknown MCP server '{name}'")
 
         self.logger.log(
             level="DEBUG",
             event=f"mcp_{name}_call_{method}",
-            intent="mcp_reg",
             message=f"MCPRegistry.call -> {name}.{method}",
-            entity=None,
             meta=truncate_log_payload(
                 {"params": params}, max_str_len=100, max_list_len=3
             ),
         )
-        return self.procs[name].rpc(method, params, timeout)
+
+        # Unified call for both Process and HTTP clients
+        return self.clients[name].rpc(method, params, timeout)
