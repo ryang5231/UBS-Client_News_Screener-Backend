@@ -12,6 +12,7 @@ def fetch_financials(symbol: str):
     Fetch the Minimal Set of financial data for a company.
     Returns normalized JSON.
     """
+    print("invoked financials")
     income = get_income_statement(symbol)
     balance = get_balance_sheet(symbol)
     cashflow = get_cash_flow(symbol)

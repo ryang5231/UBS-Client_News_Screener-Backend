@@ -477,11 +477,26 @@ class Orchestrator:
 
         # Dynamically load method name from config (or fallback)
         method = self.cfg["tools"]["retriever"]["financial_search"]
+        self.logger.log(
+            level="INFO",
+            event="financial_method retr",
+            session_id=self._session_id or "demo",
+            intent=Intent.FINANCIAL_LOOKUP.value,
+            entity=symbol.upper(),
+            meta={"m": method},
+        )
 
         params = {"symbol": symbol.upper().strip()}
 
         try:
-            timeout = mcp_cfg["retriever"]["timeout_sec"]
+            timeout = mcp_cfg["servers"]["retriever"]["timeout_sec"]
+            self.logger.log(
+                level="INFO",
+                event="invoking_financials",
+                session_id=self._session_id or "demo",
+                intent=Intent.FINANCIAL_LOOKUP.value,
+                entity=symbol.upper(),
+            )
             result = self.registry.call("retriever", method, params, timeout=timeout)
             self.logger.log(
                 level="INFO",
