@@ -30,7 +30,7 @@ services:
   retriever:
     image: backend-app # Reuses the image built above
     container_name: retriever
-    command: python apps/agents/retriever_http_server.py
+    command: python apps/agents/retriever/retriever_http_server.py
     ports:
       - "8001:8001"
     env_file:
@@ -43,7 +43,7 @@ services:
   summarizer:
     image: backend-app
     container_name: summarizer
-    command: python apps/agents/summarizer_http_server.py
+    command: python apps/agents/summarizer/summarizer_http_server.py
     ports:
       - "8002:8002"
     env_file:
@@ -56,7 +56,7 @@ services:
   advisory:
     image: backend-app
     container_name: advisory
-    command: python apps/agents/advisory_http_server.py
+    command: python apps/agents/advisory/advisory_http_server.py
     ports:
       - "8003:8003"
     env_file:

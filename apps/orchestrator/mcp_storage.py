@@ -13,7 +13,7 @@ ensure_apps_in_path()
 load_dotenv()
 
 from orchestrator.mcp_logger import LoggerMCP  # noqa: E402
-from common.yaml_config import mcp_log_cfg  # noqa: E402
+from apps.common.yaml_config import mcp_log_cfg  # noqa: E402
 
 CONTAINER_CONFIG = {
     "articles": {

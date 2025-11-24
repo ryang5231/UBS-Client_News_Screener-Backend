@@ -487,7 +487,7 @@ class Orchestrator:
         params = {"symbol": symbol.upper().strip()}
 
         try:
-            timeout = mcp_cfg["retriever"]["timeout_sec"]
+            timeout = mcp_cfg["servers"]["retriever"]["timeout_sec"]
             result = self.registry.call("retriever", method, params, timeout=timeout)
             self.logger.log(
                 level="INFO",

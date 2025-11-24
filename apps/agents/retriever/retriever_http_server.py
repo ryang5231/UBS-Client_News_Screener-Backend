@@ -5,9 +5,9 @@ from typing import Optional, Union
 from datetime import datetime, timezone
 
 # Keep your existing imports
-import agents.retriever.config as ingest_config
-from agents.retriever.fetch.fetch_financials import fetch_financials
-from agents.retriever.run import normalize_people, run_ingestion
+import apps.agents.retriever.config as ingest_config
+from apps.agents.retriever.fetch.fetch_financials import fetch_financials
+from apps.agents.retriever.run import normalize_people, run_ingestion
 
 # Initialize FastAPI
 app = FastAPI(title="Retriever Agent", version="1.0")
@@ -43,12 +43,17 @@ def api_retrieve_news(req: NewsRequest):
         # Normalize input (logic ported from your original script)
         people_list = normalize_people(req.people)
 
+        hitl_st = req.hitl_search_terms
+
+        if not hitl_st:
+            hitl_st = ""
+
         # Call existing logic
         results = run_ingestion(
             people=people_list,
             per_person_limit=req.limit,
             delay_s=ingest_config.DEFAULT_DELAY_S,
-            hitl_search_terms=req.hitl_search_terms,
+            hitl_search_terms=hitl_st,
             source=req.source,
             debug=req.debug,
             no_filter=req.no_filter,

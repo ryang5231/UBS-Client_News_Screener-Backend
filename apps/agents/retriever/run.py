@@ -4,12 +4,12 @@ import argparse
 import hashlib
 import sys
 import time
-from typing import Any, Dict, List, TypedDict
+from typing import Any, Dict, List, TypedDict, Union
 
-from agents.retriever import config as ingest_config
-from agents.retriever.fetch.fetch_article import fetch_and_parse
-from agents.retriever.nlp.person_filter import is_relevant_person_mention
-from agents.retriever.sources import (
+from apps.agents.retriever import config as ingest_config
+from apps.agents.retriever.fetch.fetch_article import fetch_and_parse
+from apps.agents.retriever.nlp.person_filter import is_relevant_person_mention
+from apps.agents.retriever.sources import (
     bing_news,
     google_news,
     wiki_profile,
@@ -52,8 +52,16 @@ class IngestionResult(TypedDict):
     combined_profile: Dict[str, Any]
 
 
-def normalize_people(s: str) -> List[str]:
-    return [p.strip() for p in s.split(",") if p.strip()]
+def normalize_people(s: Union[str, List[str]]) -> List[str]:
+    # If input is a string, split it to create a list
+    if isinstance(s, str):
+        source = s.split(",")
+    else:
+        # It is already a list
+        source = s
+
+    # Clean whitespace and filter out empty strings
+    return [p.strip() for p in source if p.strip()]
 
 
 def _sort_key_publish_date(rec: Dict):

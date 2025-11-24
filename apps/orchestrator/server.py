@@ -1,6 +1,6 @@
 # Import our path utilities
-from common.paths import ensure_apps_in_path
-from common.yaml_config import mcp_cfg, orch_cfg, routes_cfg, llm_cfg
+from apps.common.paths import ensure_apps_in_path
+from apps.common.yaml_config import mcp_cfg, orch_cfg, routes_cfg, llm_cfg
 from fastapi import FastAPI
 from orchestrator.app import Orchestrator
 from pydantic import BaseModel

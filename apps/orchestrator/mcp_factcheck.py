@@ -10,7 +10,7 @@ from apps.common.paths import ensure_apps_in_path
 ensure_apps_in_path()
 load_dotenv()
 
-from common.yaml_config import prompt_cfg  # noqa: E402
+from apps.common.yaml_config import prompt_cfg  # noqa: E402
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
