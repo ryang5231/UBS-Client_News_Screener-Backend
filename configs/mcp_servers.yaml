@@ -1,8 +1,10 @@
 servers:
   retriever:
     enabled: true
-    transport: stdio
-    cmd: ["python", "-m", "agents.retriever.retriever_server"]
+    # transport: stdio
+    transport: http
+    url: "http://localhost:8001"
+    cmd: ["python", "-m", "agents.retriever.retriever_http_server"]
     env:
       PYTHONPATH: "."
     logging:
@@ -13,12 +15,14 @@ servers:
         - httpx
         - urllib3.connectionpool
         - azure.core.pipeline.policies.http_logging_policy
-    timeout_sec: 60
+    timeout_sec: 90
 
   summarizer:
     enabled: true
-    transport: stdio
-    cmd: ["python", "-m", "agents.summarizer.summarizer_server"]
+    # transport: stdio
+    transport: http
+    url: "http://localhost:8002"
+    cmd: ["python", "-m", "agents.summarizer.summarizer_http_server"]
     env:
       PYTHONPATH: "."
     logging:
@@ -29,12 +33,14 @@ servers:
         - httpx
         - urllib3.connectionpool
         - azure.core.pipeline.policies.http_logging_policy
-    timeout_sec: 150
+    timeout_sec: 180
 
   advisory:
     enabled: true
-    transport: stdio
-    cmd: ["python", "-m", "agents.advisory.advisory_server"]
+    # transport: stdio
+    transport: http
+    url: "http://localhost:8003"
+    cmd: ["python", "-m", "agents.advisory.advisory_http_server"]
     env:
       PYTHONPATH: "."
     logging:

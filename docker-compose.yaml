@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  # 1. The Main Orchestrator
+  orchestrator:
+    build: .
+    image: backend-app
+    container_name: orchestrator
+    command: uvicorn apps.orchestrator_http.server:app --host 0.0.0.0 --port 8080
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      - PORT=8080
+      # OVERRIDE config to talk to docker containers, not localhost
+      - MCP_RETRIEVER_URL=http://retriever:8001
+      - MCP_SUMMARIZER_URL=http://summarizer:8002
+      - MCP_ADVISORY_URL=http://advisory:8003
+      # Pass API Keys
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY}
+      # ... add other DB/API keys here ...
+    depends_on:
+      - retriever
+      - summarizer
+      - advisory
+
+  # 2. Retriever Agent
+  retriever:
+    image: backend-app # Reuses the image built above
+    container_name: retriever
+    command: python apps/agents/retriever_http_server.py
+    ports:
+      - "8001:8001"
+    env_file:
+      - .env
+    environment:
+      - PORT=8001
+      # Add specific retriever env vars if needed
+
+  # 3. Summarizer Agent
+  summarizer:
+    image: backend-app
+    container_name: summarizer
+    command: python apps/agents/summarizer_http_server.py
+    ports:
+      - "8002:8002"
+    env_file:
+      - .env
+    environment:
+      - PORT=8002
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+
+  # 4. Advisory Agent
+  advisory:
+    image: backend-app
+    container_name: advisory
+    command: python apps/agents/advisory_http_server.py
+    ports:
+      - "8003:8003"
+    env_file:
+      - .env
+    environment:
+      - PORT=8003
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - DEEPEVAL_DATASET_ADVISORY=${DEEPEVAL_DATASET_ADVISORY}
+      - CONFIDENT_API_KEY_ADVISORY=${CONFIDENT_API_KEY_ADVISORY}

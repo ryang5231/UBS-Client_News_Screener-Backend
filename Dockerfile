@@ -46,7 +46,7 @@ USER appuser
 # Configure environment variables for Azure
 ENV PYTHONPATH="/app:${PYTHONPATH}"
 ENV PYTHONUNBUFFERED=1
-ENV PORT=8080
+# ENV PORT=8080
 ENV HOST=0.0.0.0
 ENV PROJECT_ROOT="/app"
 ENV APP_CWD="/app/apps"
