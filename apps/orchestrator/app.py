@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
 from orchestrator.llm import LLMError, build_llm
-from orchestrator.mcp_client import MCPRegistry, MCPToolError
+from orchestrator.mcp_client import MCPRegistry, MCPToolError, MCPHttpClient
 from orchestrator.mcp_logger import LoggerMCP
 from orchestrator.mcp_storage import StorageMCP
 from orchestrator.mcp_factcheck import FactCheckAgent
@@ -402,11 +402,18 @@ class Orchestrator:
         )
         self.registry = MCPRegistry()
         for name, s in mcp_cfg.get("servers", {}).items():
-            if not s.get("enabled", True):
+            if not s.get("enabled", False):
                 continue
-            if s.get("transport") != "stdio":
-                continue
-            self.registry.register(name, s["cmd"], s.get("env"), app_cwd)
+            if s.get("transport") == "http":
+                # Create HTTP client
+                env_url = os.getenv(f"MCP_{name.upper()}_URL")
+                url = env_url if env_url else s.get("url")
+                client = MCPHttpClient(name, url)
+
+                self.registry.register_client(name, client)
+
+            elif s.get("transport") == "stdio":
+                self.registry.register(name, s["cmd"], s.get("env"), app_cwd)
 
         # LLM router
         self.llm = None
@@ -771,32 +778,6 @@ class Orchestrator:
             entity=state.entity,
         )
         return state
-
-    # def _n_overview(self, state: GraphState) -> GraphState:
-    #     if state.intent != Intent.OVERVIEW:
-    #         self.logger.log(
-    #             level="INFO",
-    #             event="overview_invalid_intent",
-    #             message="completely unintended behaviour",
-    #             session_id=self._session_id or "demo",
-    #             intent=state.intent.value,
-    #         )
-    #     else:
-    #         self.logger.log(
-    #             level="INFO",
-    #             event="overview_init",
-    #             session_id=self._session_id or "demo",
-    #             intent=state.intent.value,
-    #         )
-    #         result = self.storage.get_all_saved_advice(self._session_id)
-    #         self.logger.log(
-    #             level="INFO",
-    #             event="overview_results",
-    #             session_id=self._session_id or "demo",
-    #             intent=state.intent.value,
-    #             meta={"result": result},
-    #         )
-    #     return state
 
     def _n_retrieve(self, state: GraphState) -> GraphState:
         """
@@ -1896,11 +1877,6 @@ def main():
     ap.add_argument("--session", default="demo")
     ap.add_argument("--render", choices=["chat", "json"], default="chat")
     args = ap.parse_args()
-
-    # mcp_cfg = load_yaml(args.mcp)
-    # orch_cfg = load_yaml(args.orch)
-    # routes_cfg = load_yaml(args.routes)
-    # llm_cfg = load_yaml(args.llm)
 
     app = Orchestrator(mcp_cfg, orch_cfg, routes_cfg, llm_cfg)
     try:
