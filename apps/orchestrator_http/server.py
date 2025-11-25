@@ -4,30 +4,36 @@ from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
 from datetime import datetime
 import uuid
+import os
 from apps.common.yaml_config import mcp_cfg, orch_cfg, routes_cfg, llm_cfg
 from apps.orchestrator_http.cosmos_server import router as cosmos_router
+
 
 from apps.common.paths import (
     CONFIG_DIR,
     PROJECT_ROOT,
     ensure_apps_in_path,
-)
+)  # noqa: E402
 from apps.common.memory_session import get_session_manager
+from dotenv import load_dotenv
 
+load_dotenv()
 ensure_apps_in_path()
 
 from orchestrator.app import Orchestrator  # noqa: E402
+
+# 1. Get the string from env, default to localhost if missing
+origins_raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
+
+# 2. Split string by comma and strip whitespace
+origins = [origin.strip() for origin in origins_raw.split(",") if origin.strip()]
 
 # --- Initialize app ---
 app = FastAPI(title="Demo Orchestrator v0:2")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "https://ubs-fyp-frontend-cphgc2hafvgeepbh.southeastasia-01.azurewebsites.net",
-        "https://ubs-fyp-frontend2.azurewebsites.net",
-    ],
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

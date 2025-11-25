@@ -347,7 +347,8 @@ def api_summarize(req: SummarizeRequest):
     Summarize a batch of documents.
     """
     try:
-        if not req.hitl_instructions:
+        hitl_instructions = req.hitl_instructions
+        if not hitl_instructions:
             hitl_instructions = ""
         result = process_summarization(req.docs, hitl_instructions)
         return result
