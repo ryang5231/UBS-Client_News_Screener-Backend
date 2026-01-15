@@ -13,8 +13,8 @@ from agents.retriever.sources import (
     bing_news,
     google_news,
     wiki_profile,
-    forbes_profile,
 )
+from agents.retriever.sources.forbes_profile import ForbesScraper
 
 # from agents.retriever.store.csv_sink import write_csv
 # from agents.retriever.store.excel_sink import write_excel_by_person
@@ -103,7 +103,8 @@ def run_ingestion(
         elif source == "profile":
             combined_profile = {"person": person.lower()}
             profile = wiki_profile.get_profile(person)
-            forbes = forbes_profile.find_forbes_profile(person)
+            with ForbesScraper(headless=True) as scraper:
+                forbes = scraper.find_profile(person.lower())
             if profile:
                 combined_profile["wikipedia"] = profile
             if forbes:
@@ -120,7 +121,8 @@ def run_ingestion(
 
             combined_profile = {"person": person.lower()}
             profile = wiki_profile.get_profile(person)
-            forbes_profile_data = forbes_profile.find_forbes_profile(person)
+            with ForbesScraper(headless=True) as scraper:
+                forbes_profile_data = scraper.find_profile(person.lower())
             if profile:
                 combined_profile.update(profile)
 

@@ -57,3 +57,4 @@ orjson==3.11.3
 scikit-learn==1.7.2
 azure-functions==1.24.0
 openai==2.6.1
+seleniumbase==4.45.11

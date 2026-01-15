@@ -52,9 +52,6 @@ def api_retrieve_news(req: NewsRequest):
             source=req.source,
             debug=req.debug,
             no_filter=req.no_filter,
-            # Pass since_days if your run_ingestion supports it,
-            # otherwise remove this line
-            # since_days=req.since_days
         )
 
         return {
