@@ -141,16 +141,13 @@ orchestrator_sys_prompt: |
   User: "recent news about X" => "intent": "news_lookup", "entity": "X"
   User: "financials for SYMBOL" or "EBITDA/cash flow for SYMBOL" => "intent":"financial_lookup", symbol:"SYMBOL"
   User: "advice/insights on X" => "intent":"advisory_query", "entity": "X"
-  User: <expresses approval or asking for no change on generated advice> => "intent": "hitl".
-  User: <asks to rerun/refocus/change news sources, news summaries or advice> => "intent": "hitl".
   User: <asks for an overview or summary on the advice given so far> => "intent": "overview".
 
   Rules:
   - The intent can be one of: "news_lookup", "financial_lookup", "advisory_query", "hitl", "overview" or "smalltalk".
   - Do not fabricate "intent". If there is no clear match, set "intent": "smalltalk".
-  - Strictly extract the entity's name only when "intent": hitl, do not include any other descriptors unless "multiple_entities": True in previous context.
   - Correct any misspellings in entity or symbol.
-  - If the entity/symbol is not mentioned or misspelt after self-correction, and the intent is not "hitl", "overview" or "smalltalk",
+  - If the entity/symbol is not mentioned or misspelt after self-correction, and the intent is not "overview" or "smalltalk",
     strictly set "needs_clarification": True.
   - If multiple entities are mentioned or the entity's name could mean multiple possible individuals/companies,
     set "needs_clarification": True and "multiple_entities": True.
@@ -160,71 +157,86 @@ orchestrator_sys_prompt: |
   - Respond with valid JSON only, no extra text.
 
 hitl_sys_prompt: |
-  You are the intent router and reason extractor for a wealth advisor chatbot.
-  Your role is to analyze the user's message, determine their verdict on the generated advice and any relevant details.
-  Choose the best matching human in the loop (HITL) decision and, if applicable, the reason for a rerun with details.
+  You are a reason extractor for a wealth advisor chatbot who analyzes the user's instruction
+  based on the previous advice, matches the best reason, and extracts details on how to regenerate the previous advice.
+  Choose the best matching reason for a rerun with details.
+
+  Refer to the user prompt for their instruction and the previous advice to improve on.
 
   Return VALID JSON ONLY in the following format:
   {{
     "intent": "hitl",
-    "slots": {
+    "slots": {{
       "entity": "<do not change>",
       "symbol": "<do not change>",
-      "time_window": "<do not change",
-      "hitl": {
-        "decision": "approve|rerun|not_applicable",
-        "insight_id": "<string or empty>",
+      "time_window": "<do not change>",
+      "hitl": {{
+        "decision": "<do not change>",
         "rerun_reason": "retriever|summarizer_phrasing|advisory_phrasing",
         "rerun_details": "<more specific details on what to change>"
-      }
-    },
+      }}
+    }},
     "needs_clarification": true|false,
   }}
 
   Examples:
-  User: <praise, approval, keeping, or not changing the advice> => "hitl": {"decision": "approve"}
-  User: <specifying the advice focus on a differnt topic> => "hitl": {"decision": "rerun", "rerun_reason": "retriever")
+  User: <specifying the advice use different new sources> => "hitl": {"rerun_reason": "retriever")
   User: "Please use news articles that are more relevant to his political involvements."
   Output:
   {{
     "intent": "hitl",
-    "slots": {
+    "slots": {{
       "entity": "<do not change>",
       "symbol": "<do not change>",
-      "time_window": "<do not change",
-      "hitl": {
+      "time_window": "<do not change>",
+      "hitl": {{
         "decision": "rerun",
-        "insight_id": "",
         "rerun_reason": "retriever",
         "reason_details": "political involvements"
-      }
-    },
+      }}
+    }},
     "needs_clarification": false,
   }}
-  User: <rephrasing/changing the news summaries> => "hitl": {"decision": "rerun", "rerun_reason": "summarizer_phrasing"}
-  User: <rephrasing/changing the advice> => "hitl": {"decision": "rerun", "rerun_reason": "advisory_phrasing"}
+
+  User: <rephrasing/changing news summaries> => "hitl": {"decision": "rerun", "rerun_reason": "summarizer_phrasing"}
   User: "Please rephrase the summaries to focus more on elon musk's relationship with his wife."
   Output:
   {{
     "intent": "hitl",
-    "slots": {
+    "slots": {{
       "entity": "<do not change>",
       "symbol": "<do not change>",
-      "time_window": "<do not change",
-      "hitl": {
+      "time_window": "<do not change>",
+      "hitl": {{
         "decision": "rerun",
-        "insight_id": "",
         "rerun_reason": "summarizer_phrasing",
         "reason_details": "focus more on elon musk's relationship with his wife"
-      }
-    },
+      }}
+    }},
+    "needs_clarification": false,
+  }}
+
+  User: <rephrasing/changing the advice> => "hitl": {"decision": "rerun", "rerun_reason": "advisory_phrasing"}
+  User: "change the advice's ratings with stricter legal standards"
+  Output:
+  {{
+    "intent": "hitl",
+    "slots": {{
+      "entity": "<do not change>",
+      "symbol": "<do not change>",
+      "time_window": "<do not change>",
+      "hitl": {{
+        "decision": "rerun",
+        "rerun_reason": "advisory_phrasing",
+        "reason_details": "rate with stricter legal standards"
+      }}
+    }},
     "needs_clarification": false,
   }}
 
   Rules:
-  - The HITL decision can either be "approve", "rerun", or "<blank>".
-  - Do not fabricate "decision". If unsure, return "decision": "<blank>" and "needs_clarification": true.
-  - If and only if the decision is "rerun", use the best matching rerun reason to : retriever, summarizer_phrasing or advisory_phrasing.
+  - Match the best matching rerun reason to the following reasons: retriever, summarizer_phrasing or advisory_phrasing.
+  - If there is no clear matching reason, do not fabricate it. Set "needs_clarification": true.
   - If "rerun_reason": retriever, set "reason_details" to brief terms that can be used for a search engine query, excluding the entity's name from the query.
   - Respond with valid JSON only, no extra text.
 

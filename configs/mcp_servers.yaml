@@ -4,7 +4,7 @@ servers:
     # transport: stdio
     transport: http
     url: "http://localhost:8001"
-    cmd: ["python", "-m", "agents.retriever.retriever_http_server"]
+    cmd: ["python3.12", "-m", "agents.retriever.retriever_http_server"]
     env:
       PYTHONPATH: "."
     logging:
@@ -22,7 +22,7 @@ servers:
     # transport: stdio
     transport: http
     url: "http://localhost:8002"
-    cmd: ["python", "-m", "agents.summarizer.summarizer_http_server"]
+    cmd: ["python3.12", "-m", "agents.summarizer.summarizer_http_server"]
     env:
       PYTHONPATH: "."
     logging:
@@ -40,7 +40,7 @@ servers:
     # transport: stdio
     transport: http
     url: "http://localhost:8003"
-    cmd: ["python", "-m", "agents.advisory.advisory_http_server"]
+    cmd: ["python3.12", "-m", "agents.advisory.advisory_http_server"]
     env:
       PYTHONPATH: "."
     logging:

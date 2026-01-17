@@ -2,7 +2,7 @@ from enum import Enum
 
 
 class HitlDecision(str, Enum):
-    APPROVE = "approve"
+    SAVE = "save"
     RERUN = "rerun"
     NIL = ""
 

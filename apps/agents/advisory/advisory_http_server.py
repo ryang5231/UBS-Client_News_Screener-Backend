@@ -32,6 +32,8 @@ from apps.agents.advisory.advisory_exceptions import (
     AdvisoryError,
 )
 
+confidentEnabled = False
+
 # -------------------------
 # 1. Setup & Configuration
 # -------------------------
@@ -252,38 +254,39 @@ class OpenRouterAdvisoryModel:
             # --- DeepEval Golden Logic ---
             # We wrap this in a try/except block to ensure the API response
             # isn't blocked if metrics fail.
-            try:
-                if dataset and check_deepeval_goldens(
-                    dataset.goldens, person, articles
-                ):
-                    actual_output = ""
-                    if "data" in locals() and data.get("choices"):
-                        actual_output = data["choices"][0]["message"]["content"]
+            if confidentEnabled:
+                try:
+                    if dataset and check_deepeval_goldens(
+                        dataset.goldens, person, articles
+                    ):
+                        actual_output = ""
+                        if "data" in locals() and data.get("choices"):
+                            actual_output = data["choices"][0]["message"]["content"]
 
-                    # Push to DeepEval
-                    # Redirect stdout again to keep logs clean
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        with contextlib.redirect_stderr(io.StringIO()):
-                            new_gold = Golden(
-                                input=prompt,
-                                actual_output=actual_output,
-                                custom_column_key_values={"entity": person},
-                            )
-                            temp_dataset = EvaluationDataset(goldens=[new_gold])
-                            temp_dataset.push(alias=dataset_alias)
-
-                            # Update Tracing Spans
-                            if "data" in locals() and "usage" in data:
-                                update_llm_span(
-                                    input_token_count=data["usage"].get(
-                                        "prompt_tokens", 0
-                                    ),
-                                    output_token_count=data["usage"].get(
-                                        "completion_tokens", 0
-                                    ),
+                        # Push to DeepEval
+                        # Redirect stdout again to keep logs clean
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            with contextlib.redirect_stderr(io.StringIO()):
+                                new_gold = Golden(
+                                    input=prompt,
+                                    actual_output=actual_output,
+                                    custom_column_key_values={"entity": person},
                                 )
-            except Exception as e:
-                logger.warning(f"DeepEval metric tracking failed: {e}")
+                                temp_dataset = EvaluationDataset(goldens=[new_gold])
+                                temp_dataset.push(alias=dataset_alias)
+
+                                # Update Tracing Spans
+                                if "data" in locals() and "usage" in data:
+                                    update_llm_span(
+                                        input_token_count=data["usage"].get(
+                                            "prompt_tokens", 0
+                                        ),
+                                        output_token_count=data["usage"].get(
+                                            "completion_tokens", 0
+                                        ),
+                                    )
+                except Exception as e:
+                    logger.warning(f"DeepEval metric tracking failed: {e}")
 
 
 # -------------------------
