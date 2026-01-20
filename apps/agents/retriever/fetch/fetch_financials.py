@@ -17,6 +17,8 @@ def fetch_financials(symbol: str):
     cashflow = get_cash_flow(symbol)
     earnings = get_earnings(symbol)
 
+    # print(balance, file=sys.stderr)
+
     if not income:
         raise ValueError(f"No financial data found for {symbol}")
 

@@ -13,7 +13,7 @@ USER_AGENT = os.getenv(
 )
 DEFAULT_DELAY_S = float(os.getenv("INGEST_DEFAULT_DELAY_S", "1.0"))
 REQUEST_TIMEOUT_S = int(os.getenv("INGEST_REQUEST_TIMEOUT_S", "15"))
-MAX_PER_PERSON = int(os.getenv("INGEST_MAX_PER_PERSON", "30"))
+MAX_PER_PERSON = int(os.getenv("INGEST_MAX_PER_PERSON", "5"))
 LANG = os.getenv("INGEST_LANG", "en")
 HL = os.getenv("INGEST_HL", "en-US")
 GL = os.getenv("INGEST_GL", "US")
