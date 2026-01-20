@@ -71,3 +71,7 @@ apps/agents/advisory/results
 
 # Testing coverage artifacts
 .coverage
+
+# Selenium artifacts
+driver_fixing.lock
+pyautogui.lock

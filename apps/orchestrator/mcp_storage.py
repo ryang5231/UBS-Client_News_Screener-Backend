@@ -417,9 +417,15 @@ class StorageMCP:
             return {"items": items, "are_recent": False, "total": len(items)}
 
         except exceptions.CosmosHttpResponseError as e:
-            self.logger.error(
-                f"[cosmos_error_container_query] Failed to query articles: {e}"
-            )
+            # self.logger.log(
+            #     level="ERROR",
+            #     event="get_recent_articles_error",
+            #     message=f"Smalltalk LLM failed: {e}",
+            #     session_id="mcp",
+            #     error=str(e),
+            #     exc_info=True,
+            # )
+            print(f"[cosmos] Error recent articles: {e}", file=sys.stderr)
             return {"items": [], "are_recent": False, "total": 0}
 
     def get_hnwi_info(self, person: str) -> dict[str, Any]:
@@ -536,7 +542,7 @@ class StorageMCP:
             symbols = [item["symbol"] for item in query_result if "symbol" in item]
             return symbols
         except exceptions.CosmosHttpResponseError as e:
-            # print(f"[cosmos] Error retrieving all symbols: {e}", file=sys.stderr)
+            print(f"[cosmos] Error retrieving all symbols: {e}", file=sys.stderr)
             self.logger.log(
                 level="ERROR",
                 event="[cosmos_error_finsymbol_query]",

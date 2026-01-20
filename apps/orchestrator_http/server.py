@@ -5,7 +5,9 @@ from typing import Optional
 from datetime import datetime
 import uuid
 from apps.common.yaml_config import mcp_cfg, orch_cfg, routes_cfg, llm_cfg
+from apps.common.enums import HitlDecision
 from apps.orchestrator_http.cosmos_server import router as cosmos_router
+import sys
 
 from apps.common.paths import (
     CONFIG_DIR,
@@ -63,6 +65,13 @@ class ChatIn(BaseModel):
 
 class WelcomeIn(BaseModel):
     session_id: Optional[str] = None
+
+
+class DecisionIn(BaseModel):
+    session_id: str
+    action: str  # 'save', 'edit'
+    target_insight_id: str
+    edit_instruction: str | None = None
 
 
 @app.get("/health")
@@ -143,7 +152,7 @@ def chat(
     response: Response,
     cookie_session_id: Optional[str] = Cookie(None, alias="session_id"),
 ):
-    session_id = inp.session_id or cookie_session_id
+    session_id = (inp.session_id if inp else None) or cookie_session_id
 
     if not session_id or not session_manager.session_exists(session_id):
         session_id = session_manager.create_session()
@@ -172,6 +181,59 @@ def chat(
         )
 
     return {**result, "session_id": session_id}
+
+
+@app.post("/advisory/decision")
+def advisory_decision(
+    inp: DecisionIn,
+    response: Response,
+    cookie_session_id: Optional[str] = Cookie(None, alias="session_id"),
+):
+    # 1. Validate Session
+    session_id = (inp.session_id if inp else "") or cookie_session_id
+
+    try:
+        if inp.action in {HitlDecision.SAVE.value, HitlDecision.RERUN.value}:
+            # print("h", file=sys.stderr)
+            if inp.action == HitlDecision.RERUN.value and not inp.edit_instruction:
+                print("hello", file=sys.stderr)
+                return {
+                    "status": "error",
+                    "detail": "no instruction when decided to hitl.edit",
+                    "session_id": session_id,
+                }
+            result = orch.invoke(
+                "bypass",
+                session_id=session_id,
+                hitl_decision=inp.action,
+                hitl_instruction=inp.edit_instruction,
+                target_insight_id=inp.target_insight_id,
+            )
+            if "reason" in result:
+                return {
+                    "status": "error",
+                    "detail": "sent invalid hitl decision.",
+                    "session_id": session_id,
+                }
+            else:
+                if inp.action == HitlDecision.RERUN.value:
+                    return {**result, "session_id": session_id}
+                return {"status": "ok", "session_id": session_id}
+        else:
+            session_manager.add_message(
+                session_id=session_id or "",
+                role="assistant",
+                content="Invalid HITL decision.",
+            )
+            return {
+                "status": "error",
+                "detail": "sent invalid hitl decision.",
+                "session_id": session_id,
+            }
+
+    except Exception as e:
+        print(f"[ERROR] Failed to persist decision: {e}", file=sys.stderr)
+        return {"status": "error", "detail": f"{e}", "session_id": session_id}
 
 
 @app.post("/notify")

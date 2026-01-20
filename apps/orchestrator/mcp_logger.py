@@ -63,7 +63,7 @@ class LoggerMCP:
         error: Optional[str] = None,
         meta: Optional[Dict[str, Any]] = None,
         message: Optional[str] = None,
-        no_save: bool = False,
+        no_save: bool = True,
         **extra_fields,
     ):
         """

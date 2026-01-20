@@ -48,6 +48,7 @@ ssl_context = ssl.create_default_context(cafile=certifi.where())
 load_dotenv()
 
 logging.basicConfig(stream=sys.stderr)
+confidentEnabled = False
 
 # Required to suppress deepeval logging which messess up subprocess comms.
 # Any deepeval operation that produces logs must have this
@@ -337,53 +338,56 @@ class OpenRouterAdvisoryModel:
         except Exception as e:
             return {"model_type": self.model, "success": False, "error": str(e)}
         finally:
-            is_valid_golden = False
-            if dataset:
-                dataset_goldens = dataset.goldens
-                is_valid_golden = check_deepeval_goldens(
-                    dataset_goldens, person, articles
-                )
-            else:
-                is_valid_golden = True
-            if resp is not None and is_valid_golden:
-                try:
-                    # Get the response content for actual_output
-                    actual_output = ""
-                    if data and "choices" in data and len(data["choices"]) > 0:
-                        actual_output = data["choices"][0]["message"]["content"].strip()
-
-                    # record payload as example test input for use later
-                    # populate expected output later during output evaluation
-                    golden_to_add = []
-                    current_gold = Golden(
-                        input=prompt,
-                        actual_output=actual_output,
-                        custom_column_key_values={"entity": person},
+            if confidentEnabled:
+                is_valid_golden = False
+                if dataset:
+                    dataset_goldens = dataset.goldens
+                    is_valid_golden = check_deepeval_goldens(
+                        dataset_goldens, person, articles
                     )
+                else:
+                    is_valid_golden = True
+                if resp is not None and is_valid_golden:
+                    try:
+                        # Get the response content for actual_output
+                        actual_output = ""
+                        if data and "choices" in data and len(data["choices"]) > 0:
+                            actual_output = data["choices"][0]["message"][
+                                "content"
+                            ].strip()
 
-                    golden_to_add.append(current_gold)
-                    new_dataset = EvaluationDataset(goldens=golden_to_add)
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        with contextlib.redirect_stderr(io.StringIO()):
-                            new_dataset.push(alias=dataset_alias)
+                        # record payload as example test input for use later
+                        # populate expected output later during output evaluation
+                        golden_to_add = []
+                        current_gold = Golden(
+                            input=prompt,
+                            actual_output=actual_output,
+                            custom_column_key_values={"entity": person},
+                        )
 
-                    # Get token counts from DeepSeek's response
-                    input_token_count = 0
-                    output_token_count = 0
-                    if data and "usage" in data:
-                        usage = data["usage"]
-                        input_token_count = usage.get("prompt_tokens", 0)
-                        output_token_count = usage.get("completion_tokens", 0)
+                        golden_to_add.append(current_gold)
+                        new_dataset = EvaluationDataset(goldens=golden_to_add)
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            with contextlib.redirect_stderr(io.StringIO()):
+                                new_dataset.push(alias=dataset_alias)
 
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        with contextlib.redirect_stderr(io.StringIO()):
-                            update_llm_span(
-                                input_token_count=input_token_count,
-                                output_token_count=output_token_count,
-                            )
-                except Exception as e:
-                    # Log tracing error but don't break the main function
-                    print(f"Tracing error: {e}", file=sys.stderr)
+                        # Get token counts from DeepSeek's response
+                        input_token_count = 0
+                        output_token_count = 0
+                        if data and "usage" in data:
+                            usage = data["usage"]
+                            input_token_count = usage.get("prompt_tokens", 0)
+                            output_token_count = usage.get("completion_tokens", 0)
+
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            with contextlib.redirect_stderr(io.StringIO()):
+                                update_llm_span(
+                                    input_token_count=input_token_count,
+                                    output_token_count=output_token_count,
+                                )
+                    except Exception as e:
+                        # Log tracing error but don't break the main function
+                        print(f"Tracing error: {e}", file=sys.stderr)
 
 
 def generate_advice(

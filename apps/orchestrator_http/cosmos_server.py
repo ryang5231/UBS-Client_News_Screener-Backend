@@ -92,6 +92,7 @@ def get_all_financials_symbol():
             raise HTTPException(status_code=404, detail="No financial data found")
         return {"financial_data": data}
     except Exception as e:
+        print("[cosmos_server] Failed to get all financials: " + str(e))
         raise HTTPException(status_code=500, detail=str(e))
 
 
