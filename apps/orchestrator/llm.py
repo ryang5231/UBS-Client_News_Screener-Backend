@@ -2,11 +2,13 @@ import json
 import os
 import re
 from typing import Any, Dict
+import pathlib
 
 import httpx
 from dotenv import load_dotenv
 
 load_dotenv()
+_PROJECT_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 
 
 class LLMError(Exception): ...
@@ -14,22 +16,30 @@ class LLMError(Exception): ...
 
 class OpenRouterLLM:
     def __init__(self, cfg: Dict[str, Any]):
+        load_dotenv(_PROJECT_ROOT / ".env", override=True)
+
         self.base = cfg.get("base_url", "https://openrouter.ai/api/v1")
         self.model = cfg.get("model", "deepseek/deepseek-chat-v3.1")
         self.temperature = cfg.get("temperature", 0)
         self.max_output_tokens = cfg.get("max_output_tokens", 512)
         self.timeout = cfg.get("timeout_sec", 30)
+
+        api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        if not api_key:
+            raise LLMError(
+                "OPENROUTER_API_KEY is missing or empty. "
+                "Check your .env file and ensure it is in the working directory."
+            )
+
         self.headers = {
-            "Authorization": f"Bearer {os.getenv('OPENROUTER_API_KEY', '')}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
         for k, v in (cfg.get("headers") or {}).items():
             if isinstance(v, str) and v.startswith("${") and v.endswith("}"):
-                v = os.getenv(v[2:-1], "")
+                v = os.getenv(v[2:-1], "").strip()
             if v:
                 self.headers[k] = v
-        if not os.getenv("OPENROUTER_API_KEY"):
-            raise LLMError("OPENROUTER_API_KEY missing in .env")
         self.url = f"{self.base}/chat/completions"
 
     @staticmethod

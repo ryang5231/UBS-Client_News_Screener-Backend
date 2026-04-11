@@ -4,10 +4,9 @@ from pydantic import BaseModel, Field
 from typing import Optional, Union
 from datetime import datetime, timezone
 
-# Keep your existing imports
-import agents.retriever.config as ingest_config
-from agents.retriever.fetch.fetch_financials import fetch_financials
-from agents.retriever.run import normalize_people, run_ingestion
+import apps.agents.retriever.config as ingest_config
+from apps.agents.retriever.fetch.fetch_financials import fetch_financials
+from apps.agents.retriever.run import normalize_people, run_ingestion
 
 # Initialize FastAPI
 app = FastAPI(title="Retriever Agent", version="1.0")

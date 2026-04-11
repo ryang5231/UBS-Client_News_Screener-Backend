@@ -20,10 +20,11 @@ from apps.common.enums import HitlDecision, Intent, HitlRerunReason, Node
 from apps.common.paths import ensure_apps_in_path, get_config_path, get_apps_dir
 from apps.common.yaml_config import prompt_cfg, mcp_cfg, orch_cfg, routes_cfg, llm_cfg
 from apps.common.log_tools import truncate_log_payload
+import pathlib
 
 ensure_apps_in_path()
-
-load_dotenv()
+env_path = pathlib.Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(dotenv_path=env_path)
 
 
 orchestrator_sys_prompt = prompt_cfg["orchestrator_sys_prompt"]
@@ -31,14 +32,11 @@ INTENT_SYSTEM = orchestrator_sys_prompt
 HITL_SYSTEM = prompt_cfg["hitl_sys_prompt"]
 
 
-def llm_route(
-    llm,
-    user_text: str,
-    prev_context: Dict[str, Any],
-) -> dict:
-    system_prompt = INTENT_SYSTEM.format(
-        prev_context=prev_context or "",
-    )
+def llm_route(llm, user_text: str, prev_context: Dict[str, Any]) -> dict:
+    # Safely replace just the exact placeholder string
+    context_str = str(prev_context) if prev_context else ""
+    system_prompt = INTENT_SYSTEM.replace("{prev_context}", context_str)
+    
     return llm.chat_json(system_prompt, f"{user_text}")
 
 
@@ -598,19 +596,16 @@ class Orchestrator:
         # time_window = previous_context.get("time_window", "")
 
         routed: Dict[str, Any] = {}
+        intent_raw: str = state.intent.value
 
         # Try LLM routing first
         if self.llm:
             try:
                 if state.intent == Intent.NIL:
-                    routed = llm_route(
-                        self.llm,
-                        state.text,
-                        prev_context=previous_context,
-                    )
+                    routed = llm_route(self.llm, state.text, prev_context=previous_context)
 
-                    # Normalize into state
-                    intent_raw = routed.get("intent", Intent.SMALL_TALK.value)
+                    _intent_raw = routed.get("intent", Intent.SMALL_TALK.value)
+                    intent_raw = _intent_raw
                     try:
                         state.intent = Intent(intent_raw)  # type: ignore[arg-type]
                     except ValueError:
@@ -635,7 +630,7 @@ class Orchestrator:
                                 state.unsaved_signals, state.target_insight_id
                             ),
                         )
-                        routed["intent"] = Intent.HITL
+                        routed["intent"] = Intent.HITL.value
 
                 self.logger.log(
                     level="DEBUG",
@@ -647,7 +642,7 @@ class Orchestrator:
                     entity=state.entity,
                 )
 
-            except LLMError as e:
+            except Exception as e: 
                 self.logger.log(
                     level="ERROR",
                     event="route_llm_failed",
@@ -655,6 +650,17 @@ class Orchestrator:
                     user_input=state.text,
                     error=str(e),
                 )
+                # FALLBACK so it doesn't get stuck in a NIL loop
+                state.intent = Intent.SMALL_TALK
+                
+                # FIX: Explicitly bind intent_raw in the fallback state
+                intent_raw = Intent.SMALL_TALK.value  
+        else:
+            # FALLBACK if the LLM failed to initialize at startup
+            state.intent = Intent.SMALL_TALK
+            
+            # FIX: Explicitly bind intent_raw in the fallback state
+            intent_raw = Intent.SMALL_TALK.value
 
         slots = routed.get("slots", {}) or {}
         # Entity

@@ -1,5 +1,5 @@
 # retriever/fetch/fetch_financials.py
-from agents.retriever.sources.alpha_vantage import (
+from apps.agents.retriever.sources.alpha_vantage import (
     get_balance_sheet,
     get_cash_flow,
     get_earnings,

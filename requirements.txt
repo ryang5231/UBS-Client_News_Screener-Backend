@@ -11,10 +11,10 @@ PyYAML>=6.0
 
 # --- Ingestion Pipeline Dependencies ---
 newspaper3k==0.2.8
-beautifulsoup4==4.12.3
+beautifulsoup4>=4.12.3
 lxml==5.3.0
 lxml_html_clean==0.1.1
-requests==2.32.3
+requests>=2.32.3
 readability-lxml==0.8.1
 rapidfuzz==3.9.7
 python-dateutil==2.9.0.post0
@@ -49,8 +49,7 @@ huggingface_hub==0.34.4
 ipywidgets==8.1.7
 
 azure-cosmos==4.9.0
-google-genai==1.32.0
-certifi==2025.8.3
+certifi>=2026.1.4
 redis==6.4.0
 langgraph==0.6.7
 orjson==3.11.3

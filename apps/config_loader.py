@@ -8,7 +8,7 @@ from typing import Any, Dict
 import yaml  # pip install pyyaml
 
 # Import our path utilities
-from common.paths import get_config_path
+from apps.common.paths import get_config_path
 
 DEFAULT_CONFIG_PATHS = (
     # 1) explicit env var

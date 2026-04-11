@@ -6,15 +6,15 @@ import sys
 import time
 from typing import Any, Dict, List, TypedDict
 
-from agents.retriever import config as ingest_config
-from agents.retriever.fetch.fetch_article import fetch_and_parse
-from agents.retriever.nlp.person_filter import is_relevant_person_mention
-from agents.retriever.sources import (
+from apps.agents.retriever import config as ingest_config
+from apps.agents.retriever.fetch.fetch_article import fetch_and_parse
+from apps.agents.retriever.nlp.person_filter import is_relevant_person_mention
+from apps.agents.retriever.sources import (
     bing_news,
     google_news,
     wiki_profile,
 )
-from agents.retriever.sources.forbes_profile import ForbesScraper
+from apps.agents.retriever.sources.forbes_profile import ForbesScraper
 
 # from agents.retriever.store.csv_sink import write_csv
 # from agents.retriever.store.excel_sink import write_excel_by_person
