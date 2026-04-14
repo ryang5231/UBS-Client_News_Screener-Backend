@@ -6,7 +6,7 @@ from typing import List, Dict, Any
 import sys
 from dataclasses import asdict, dataclass, field, is_dataclass
 from typing import Optional, Union
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph
 from orchestrator.llm import LLMError, build_llm
@@ -188,12 +188,37 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
                     person=entity, recent_days=since_days, last_scrape_hours=24
                 )
 
+                # article recentness check
+                are_recent = True
+
                 # Check if we got the new format (dictionary with items)
                 if isinstance(result, dict) and "items" in result:
                     articles = result["items"]
-                    are_recent = result.get("are_recent", True)
-                    response["meta"]["are_articles_recent"] = are_recent
+                    cutoff_date = datetime.now(timezone.utc) - timedelta(days=7)
+                    for a in articles:
+                        pub_date_str = a.get("publish_date")
+    
+                        if pub_date_str:
+                            try:
+                                # Parse the string into a datetime object
+                                pub_date = datetime.fromisoformat(pub_date_str)
+                                
+                                # Ensure the parsed date is timezone-aware before comparing
+                                if pub_date.tzinfo is None:
+                                    pub_date = pub_date.replace(tzinfo=timezone.utc)
+                                    
+                                # 3. If even ONE article is older than the cutoff, flip the flag and break
+                                if pub_date < cutoff_date:
+                                    are_recent = False
+                                    break
+                                    
+                            except (ValueError, TypeError):
+                                # If the date string is malformed or missing, just skip it 
+                                # (or set are_recent = False depending on how strict you want to be)
+                                are_recent = False
+                                continue
 
+                    response["meta"]["are_articles_recent"] = are_recent
                     if not are_recent and articles:
                         response["meta"]["message"] = (
                             f"No recent news found for {entity} in the last {since_days} days. "
@@ -202,7 +227,7 @@ def render_chat(result: dict, storage=None) -> Union[dict[str, Any], str]:
                 else:
                     # Fallback for old format (just a list)
                     articles = result or []
-                    response["meta"]["are_articles_recent"] = bool(articles)
+                    response["meta"]["are_articles_recent"] = False
 
                 if articles:
                     response["articles"] = [
@@ -1690,7 +1715,7 @@ class Orchestrator:
         if state.intent == Intent.NEWS_LOOKUP:
             self.logger.log(
                 level="DEBUG",
-                event="router_decided_summarize_continue",
+                event="router_decided_summarize_term",
                 session_id=self._session_id or "demo",
                 intent=state.intent.value,
                 entity=state.entity,
@@ -1698,7 +1723,7 @@ class Orchestrator:
             return True
         self.logger.log(
             level="DEBUG",
-            event="router_decide_summarize_term",
+            event="router_decide_summarize_continue",
             session_id=self._session_id or "demo",
             intent=state.intent.value,
             entity=state.entity,

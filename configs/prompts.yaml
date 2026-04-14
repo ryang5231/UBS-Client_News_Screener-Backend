@@ -154,7 +154,7 @@ orchestrator_sys_prompt: |
   - If the previous output had "needs_clarification": True and "multiple_entities": True and the entity is now unambiguous,
     append a unique defining feature behind the entity's name to aid with identification.
   - Use the previous context provided to help you understand the user's motivation.
-  - Respond with valid JSON only, no extra text.
+  - Respond with valid JSON only, no extra text. Do NOT include any reasoning, explanation, or chain-of-thought. Your entire response must begin with {{ and end with }}, with nothing before or after it.
 
 hitl_sys_prompt: |
   You are a reason extractor for a wealth advisor chatbot who analyzes the user's instruction

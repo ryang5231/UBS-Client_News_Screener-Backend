@@ -7,7 +7,7 @@ import time
 from typing import Any, Dict, List, TypedDict
 
 from apps.agents.retriever import config as ingest_config
-from apps.agents.retriever.fetch.fetch_article import fetch_and_parse
+from apps.agents.retriever.fetch.fetch_article import fetch_and_parse_many
 from apps.agents.retriever.nlp.person_filter import is_relevant_person_mention
 from apps.agents.retriever.sources import (
     bing_news,
@@ -16,30 +16,9 @@ from apps.agents.retriever.sources import (
 )
 from apps.agents.retriever.sources.forbes_profile import ForbesScraper
 
-# from agents.retriever.store.csv_sink import write_csv
-# from agents.retriever.store.excel_sink import write_excel_by_person
-# from agents.retriever.store.json_sink import write_json, write_jsonl
-# from agents.retriever.store.sqlite_sink import SQLiteSink
 from dateutil import parser as dtp
 
 __all__ = ["run_ingestion"]
-
-# def test_financials_to_file():
-#     """Fetch financial data and save it as a JSON file for inspection."""
-#     symbol = "AAPL"  # Example: Apple
-#     try:
-#         # Fetch the data
-#         data = fetch_financials(symbol)
-
-#         # Save the raw JSON to a file
-#         output_path = "financials_output.json"
-#         with open(output_path, "w") as f:
-#             json.dump(data, f, indent=2)
-
-#         print(f"Financial data saved to {output_path}")
-
-#     except Exception as e:
-#         print(f"Error fetching financials: {e}")
 
 
 # ---------------------- Utilities ----------------------
@@ -88,161 +67,146 @@ def run_ingestion(
     results: List[Dict] = []
     combined_profile: Dict = {}
 
-    for person in people:
-        kept, dropped = 0, 0
-
-        # ---- Select News Source ----
-        if source == "google":
-            items = google_news.query_person_feed(
-                person, hitl_search_terms, limit=per_person_limit
-            )
-        elif source == "bing":
-            items = bing_news.query_person_feed(
-                person, hitl_search_terms, limit=per_person_limit
-            )
-        elif source == "profile":
-            combined_profile = {"person": person.lower()}
-            profile = wiki_profile.get_profile(person)
-            with ForbesScraper(headless=True) as scraper:
-                forbes = scraper.find_profile(person.lower())
-            if profile:
-                combined_profile["wikipedia"] = profile
-            if forbes:
-                combined_profile["forbes"] = forbes
-            continue
-        elif source == "all":
-            g_items = google_news.query_person_feed(
-                person, hitl_search_terms, limit=per_person_limit
-            )
-            b_items = bing_news.query_person_feed(
-                person, hitl_search_terms, limit=per_person_limit
-            )
-            items = g_items + b_items
-
-            combined_profile = {"person": person.lower()}
-            profile = wiki_profile.get_profile(person)
-            with ForbesScraper(headless=True) as scraper:
-                forbes_profile_data = scraper.find_profile(person.lower())
-            if profile:
-                combined_profile.update(profile)
-
-            if forbes_profile_data:
-                combined_profile.update(forbes_profile_data)
-        else:
-            raise ValueError(f"Unsupported source: {source}")
-
+    # Init forbes scraper on startup and keep it running
+    scraper = None
+    if source in ["profile", "all"]:
         if debug:
-            print(f"[DEBUG] RSS items for {person}: {len(items)}", file=sys.stderr)
+            print("[Retriever][DEBUG] Booting headless browser session...", file=sys.stderr)
+        scraper = ForbesScraper(headless=True)
+        scraper.__enter__()
 
-        # ---- Process Each Item ----
-        for idx, item in enumerate(items, 1):
-            # ----- Standard RSS flow (Google/Bing/etc.) -----
-            url = item.get("link") or item.get("id")
-            if not url:
-                dropped += 1
-                if debug:
-                    print(
-                        f"[DEBUG] ({person}) item#{idx}: missing URL", file=sys.stderr
-                    )
-                continue
+    # try finally blocks for safe teardown of scraper
+    try: 
+        for person in people:
+            kept, dropped = 0, 0
 
-            # Resolve Bing redirect
-            if "bing.com/news/apiclick" in url:
-                from urllib.parse import parse_qs, urlparse
-
-                qs = parse_qs(urlparse(url).query)
-                real = qs.get("url", [None])[0]
-                if real:
-                    if debug:
-                        print(
-                            f"[DEBUG] ({person}) resolved Bing redirect -> {real}",
-                            file=sys.stderr,
-                        )
-                    url = real
-
-            # Fetch and parse article
-            art = fetch_and_parse(
-                url,
-                user_agent=ingest_config.USER_AGENT,
-                timeout=ingest_config.REQUEST_TIMEOUT_S,
-            )
-            if not art or not art.get("content"):
-                dropped += 1
-                if debug:
-                    print(
-                        f"[DEBUG] ({person}) item#{idx}: fetch/parse failed -> {url}",
-                        file=sys.stderr,
-                    )
-                time.sleep(delay_s)
-                continue
-
-            title = art["title"]
-            content = art["content"]
-
-            # Convert publish_date to timestamp
-            publish_date = art["publish_date"] or item.get("published", "")
-            if publish_date:
-                try:
-                    dt = dtp.parse(publish_date)
-                    publish_date = dt.timestamp()
-                except Exception:
-                    publish_date = 0.0  # Use 0.0 for invalid dates
-            else:
-                publish_date = 0.0  # Default to Unix epoch if no date
-
-            src = art["source"]
-
-            # ---- Filtering ----
-            passes = (
-                True
-                if no_filter
-                else is_relevant_person_mention(
-                    person, title, content, mode=filter_mode
+            # ---- Select News Source ----
+            if source == "google":
+                items = google_news.query_person_feed(
+                    person, hitl_search_terms, limit=per_person_limit
                 )
-            )
-            if not passes:
-                dropped += 1
-                if debug:
-                    print(
-                        f"[DEBUG] ({person}) filtered: {title[:100]}", file=sys.stderr
-                    )
-                time.sleep(delay_s)
+            elif source == "bing":
+                items = bing_news.query_person_feed(
+                    person, hitl_search_terms, limit=per_person_limit
+                )
+            elif source == "profile":
+                combined_profile = {"person": person.lower()}
+                profile = wiki_profile.get_profile(person)
+                if scraper:
+                    forbes = scraper.find_profile(person.lower())
+                    if forbes:
+                        combined_profile["forbes"] = forbes
+                if profile:
+                    combined_profile["wikipedia"] = profile
                 continue
+            elif source == "all":
+                g_items = google_news.query_person_feed(
+                    person, hitl_search_terms, limit=per_person_limit
+                )
+                b_items = bing_news.query_person_feed(
+                    person, hitl_search_terms, limit=per_person_limit
+                )
+                items = g_items + b_items
 
-            # ---- Deduplication ----
-            key = sha1(f"{person}|{url}")
-            if key in seen:
-                dropped += 1
-                if debug:
-                    print(f"[DEBUG] ({person}) dup -> {url}", file=sys.stderr)
-                time.sleep(delay_s)
-                continue
-            seen.add(key)
+                combined_profile = {"person": person.lower()}
+                profile = wiki_profile.get_profile(person)
+                if scraper:
+                    forbes_profile_data = scraper.find_profile(person.lower())
+                    if forbes_profile_data:
+                        combined_profile.update(forbes_profile_data)
 
-            # ---- Record Final ----
-            rec = {
-                "person": person,
-                "title": title,
-                "publish_date": publish_date,
-                "url": url,
-                "source": src,
-                "content": content,
-            }
-            results.append(rec)
-            kept += 1
-
-            # if db:
-            #     db.upsert(rec)
+                if profile:
+                    combined_profile.update(profile)
+            else:
+                raise ValueError(f"Unsupported source: {source}")
 
             if debug:
-                print(f"[DEBUG] ({person}) ✅ kept: {title[:100]}", file=sys.stderr)
-            time.sleep(delay_s)
+                print(f"[Retriever][DEBUG] RSS items for {person}: {len(items)}", file=sys.stderr)
 
-        if debug:
-            print(
-                f"[SUMMARY] {person}: {kept} kept, {dropped} dropped", file=sys.stderr
+            # ---- Extract URLs for Threading ----
+            urls_to_fetch = []
+            for item in items:
+                url = item.get("link") or item.get("id")
+                if url:
+                    urls_to_fetch.append(url)
+                else:
+                    dropped += 1
+                    if debug:
+                        print(f"[Retriever][DEBUG] ({person}): missing URL in RSS item", file=sys.stderr)
+
+            # ---- Concurrent Fetch and Parse ----
+            if debug:
+                print(f"[Retriever][DEBUG] Fetching {len(urls_to_fetch)} articles concurrently...", file=sys.stderr)
+            
+            fetched_articles = fetch_and_parse_many(
+                urls_to_fetch, 
+                user_agent=ingest_config.USER_AGENT, 
+                timeout=ingest_config.REQUEST_TIMEOUT_S, 
+                debug=debug
             )
 
+            # ---- Process Returned Articles ----
+            for art in fetched_articles:
+                url = art["url"]
+                title = art["title"]
+                content = art["content"]
+                publish_date = art.get("publish_date", 0.0)
+                src = art.get("source", "")
+
+                # ---- Filtering ----
+                passes = (
+                    True
+                    if no_filter
+                    else is_relevant_person_mention(
+                        person, title, content, mode=filter_mode
+                    )
+                )
+                if not passes:
+                    dropped += 1
+                    if debug:
+                        print(
+                            f"[Retriever][DEBUG] ({person}) filtered: {title[:100]}", file=sys.stderr
+                        )
+                    time.sleep(delay_s)
+                    continue
+
+                # ---- Deduplication ----
+                key = sha1(f"{person}|{url}")
+                if key in seen:
+                    dropped += 1
+                    if debug:
+                        print(f"[Retriever][DEBUG] ({person}) dup -> {url}", file=sys.stderr)
+                    time.sleep(delay_s)
+                    continue
+                seen.add(key)
+
+                # ---- Record Final ----
+                rec = {
+                    "person": person,
+                    "title": title,
+                    "publish_date": publish_date,
+                    "url": url,
+                    "source": src,
+                    "content": content,
+                }
+                results.append(rec)
+                kept += 1
+
+                if debug:
+                    print(f"[Retriever][DEBUG] ({person}) ✅ kept: {title[:100]}", file=sys.stderr)
+                time.sleep(delay_s)
+
+            if debug:
+                print(
+                    f"[Retriever results] {person}: {kept} kept, {dropped} dropped", file=sys.stderr
+                )
+
+    finally:
+        if scraper:
+            if debug:
+                print("[DEBUG] Tearing down browser session...", file=sys.stderr)
+            scraper.__exit__(None, None, None)
+            
     # ---- Sort by date ----
     results.sort(key=_sort_key_publish_date, reverse=True)
 
@@ -284,19 +248,12 @@ def main():
         people=normalize_people(args.people),
         per_person_limit=args.limit,
         delay_s=args.delay,
-        out_csv=args.out,
-        out_json=args.json_path,
-        out_jsonl=args.jsonl_path,
-        sqlite_db=args.sqlite,
-        excel_path=args.excel_path,
         no_filter=args.no_filter,
         debug=args.debug,
         filter_mode=args.filter_mode,
         source=args.source,
-        profile_json=args.profile_json,
     )
 
 
 if __name__ == "__main__":
-    # test_financials_to_file()
     main()

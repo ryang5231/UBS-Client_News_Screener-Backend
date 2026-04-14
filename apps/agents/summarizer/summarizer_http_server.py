@@ -11,6 +11,7 @@ from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from dotenv import load_dotenv
+import concurrent.futures
 
 # Import our path utilities
 from apps.common.paths import get_config_path
@@ -20,7 +21,11 @@ load_dotenv()
 # -------------------------
 # Logging & Config
 # -------------------------
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s [%(levelname)s] %(name)s | %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S' # Optional: Customize the date format
+)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("summarizer_server")
 
@@ -29,6 +34,11 @@ try:
     with open(get_config_path("orchestrator.yaml")) as f:
         cfg = yaml.safe_load(f)
     OPENROUTER_MODEL = cfg["tools"]["summarizer"]["model"]
+    
+    # Load the prompt ONCE at startup
+    with open(get_config_path("prompts.yaml"), encoding="utf-8") as f:
+        prompts = yaml.safe_load(f)
+        SUMMARIZER_PROMPT_TEMPLATE = prompts["summarizer_sys_prompt"]
 except Exception as e:
     logger.error(f"Failed to load orchestrator.yaml: {e}")
     sys.exit(1)
@@ -110,17 +120,11 @@ def summarize_article(article_text: str, title: str, hitl_instructions: str) -> 
         # "HTTP-Referer": "http://localhost:8002", # Optional for OpenRouter
     }
 
-    try:
-        with open(get_config_path("prompts.yaml"), encoding="utf-8") as f:
-            prompts = yaml.safe_load(f)
-            prompt_template = prompts["summarizer_sys_prompt"]
-            prompt = prompt_template.format(
-                title=title,
-                article_text=article_text,
-                hitl_instructions=hitl_instructions,
-            )
-    except Exception as e:
-        return create_error_summary(f"Failed to load prompts: {str(e)}")
+    prompt = SUMMARIZER_PROMPT_TEMPLATE.format(
+        title=title,
+        article_text=article_text,
+        hitl_instructions=hitl_instructions,
+    )
 
     payload = {
         "model": OPENROUTER_MODEL,
@@ -257,7 +261,7 @@ def is_valid_summary(summary_wrapper: dict) -> bool:
 
 def process_summarization(docs: list, hitl_instructions: str) -> dict:
     """
-    Core Logic: Iterates through docs and calls OpenRouter.
+    Core Logic: Iterates through docs and calls OpenRouter concurrently.
     """
     model_type = OPENROUTER_MODEL
 
@@ -281,9 +285,13 @@ def process_summarization(docs: list, hitl_instructions: str) -> dict:
 
     new_docs = []
     skipped_count = 0
+    docs_to_process = []
 
+    print(f"Received raw news count: {len(docs)}")
+
+    # --- PHASE 1: PREPARE DOCUMENTS ---
     for doc in docs:
-        # 1. Check if valid summary exists
+        # 1. Check if valid summary already exists
         if (
             "summary" in doc
             and isinstance(doc["summary"], dict)
@@ -304,37 +312,56 @@ def process_summarization(docs: list, hitl_instructions: str) -> dict:
             skipped_count += 1
             continue
 
-        # 3. Call LLM
-        summary_wrapper = summarize_article(content, title, hitl_instructions)
+        # Append to our batch list instead of calling the LLM immediately
+        docs_to_process.append((doc, title, content))
 
-        # 4. Merge with default
-        if "summary" in summary_wrapper:
-            summary_wrapper["summary"] = {
-                **default_summary,
-                **summary_wrapper["summary"],
+    # --- PHASE 2: CONCURRENT EXECUTION ---
+    if docs_to_process:
+        max_workers = min(6, len(docs_to_process))
+        logger.info(f"Firing {len(docs_to_process)} threads with {max_workers} workers...")
+        
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_doc = {
+                executor.submit(summarize_article, content, title, hitl_instructions): doc 
+                for doc, title, content in docs_to_process
             }
-        else:
-            summary_wrapper = {"summary": default_summary.copy()}
+            
+            for future in concurrent.futures.as_completed(future_to_doc):
+                doc = future_to_doc[future]
+                title = doc.get("title") or "(untitled)"
+                
+                try:
+                    summary_wrapper = future.result()
+                    
+                    # 4. Merge with default
+                    if "summary" in summary_wrapper:
+                        summary_wrapper["summary"] = {
+                            **default_summary,
+                            **summary_wrapper["summary"],
+                        }
+                    else:
+                        summary_wrapper = {"summary": default_summary.copy()}
 
-        # 5. Clean and Validate
-        cleaned_text = clean_summary_text(summary_wrapper)
-        summary_wrapper["summary"]["summary_text"] = cleaned_text
+                    # 5. Clean and Validate
+                    cleaned_text = clean_summary_text(summary_wrapper)
+                    summary_wrapper["summary"]["summary_text"] = cleaned_text
 
-        if not is_valid_summary(summary_wrapper):
-            # Optional: include error summaries anyway if you want to debug,
-            # but original logic skipped them.
-            skipped_count += 1
-            logger.warning(f"Skipping invalid summary for {title}")
-            continue
+                    if not is_valid_summary(summary_wrapper):
+                        skipped_count += 1
+                        logger.warning(f"Skipping invalid summary for {title}")
+                        continue
 
-        # 6. Attach
-        new_article = doc.copy()
-        new_article["summary"] = summary_wrapper["summary"]
-        new_docs.append(new_article)
+                    # 6. Attach
+                    new_article = doc.copy()
+                    new_article["summary"] = summary_wrapper["summary"]
+                    new_docs.append(new_article)
+                    
+                except Exception as e:
+                    skipped_count += 1
+                    logger.error(f"Thread execution failed for {title}: {e}")
 
     logger.info(f"Summarized {len(new_docs)} articles. Skipped {skipped_count}.")
-    return {"result": new_docs}  # Return standard MCP format
-
+    return {"result": new_docs}
 
 # -------------------------
 # API Endpoints
@@ -348,7 +375,10 @@ def api_summarize(req: SummarizeRequest):
     """
     try:
         if not req.hitl_instructions:
+            logger.info(f"No HITL instructions specified. Proceeding...")
             hitl_instructions = ""
+        else:
+            logger.info(f"HITL instructions specified for summarization: {hitl_instructions}")
         result = process_summarization(req.docs, hitl_instructions)
         return result
     except Exception as e:
@@ -360,5 +390,6 @@ def api_summarize(req: SummarizeRequest):
 # Entry Point
 # -------------------------
 if __name__ == "__main__":
-    print("Starting Summarizer Agent on Port 8002...")
+    logger.info("Starting Summarizer Agent on Port 8002...")
     uvicorn.run(app, host="0.0.0.0", port=8002)
+    logger.info("Summarizer Agent has been shut down.")

@@ -1,6 +1,6 @@
-# UBS News Screener – Backend
+# Client News Screener – Backend
 
-This is the backend service for the UBS News Screener FYP project.
+This is the backend service for the Client News Screener FYP project.
 It’s built with Python (FastAPI, LangChain) and deployed to Azure.
 This repo contains the API, background workers, pipelines, agents, and configuration.
 

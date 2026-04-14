@@ -47,10 +47,17 @@ class OpenRouterLLM:
         """Try to fix common malformed JSON from LLMs."""
         raw = raw.strip().replace("<｜begin▁of▁sentence｜>", "").strip()
 
+        json_match = re.search(r"\{[\s\S]*\}", raw)
+        if json_match:
+            raw = json_match.group(0)
+
         # Remove markdown code fences (```json ... ``` or ``` ... ```)
         raw = re.sub(r"^```(?:json)?\s*\n?", "", raw, flags=re.MULTILINE)
         raw = re.sub(r"\n?```\s*$", "", raw, flags=re.MULTILINE)
         raw = raw.strip()
+
+        if not raw:
+            return "{}"
 
         # Close unbalanced braces
         open_braces = raw.count("{")

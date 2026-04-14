@@ -414,7 +414,7 @@ class StorageMCP:
                     enable_cross_partition_query=True,
                 )
             )
-            return {"items": items, "are_recent": False, "total": len(items)}
+            return {"items": items, "total": len(items)}
 
         except exceptions.CosmosHttpResponseError as e:
             # self.logger.log(
